@@ -1,0 +1,15 @@
+# Skip staging configuration for the Lichess Board app module.
+# App name: Lichess Board
+# Module name: LichessBoard
+#
+# TODO(owner): confirm the bundle identifier / Android application id in the
+# generated Skip.env and Darwin/Android project before the first build.
+# TODO(owner): confirm the minimum Android SDK. Skip's generated defaults may
+# change; choose the supported value deliberately rather than copying the
+# current iOS deployment target (26.0).
+#
+# This is the current module-level Fuse configuration. The generated project
+# will normally place this file at Sources/LichessBoard/Skip/skip.yml.
+skip:
+  mode: 'native'
+  bridging: true

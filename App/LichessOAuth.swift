@@ -1,3 +1,8 @@
+// SKIP:
+// ASWebAuthenticationSession is iOS-only. The Android conversion should use
+// Chrome Custom Tabs through Skip's SkipAndroid/process helper, or a manual
+// browser callback flow that preserves these same PKCE and state parameters.
+// See SKIP.md for the conversion runbook and callback details.
 import AuthenticationServices
 import CryptoKit
 import Foundation

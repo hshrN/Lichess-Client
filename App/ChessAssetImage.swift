@@ -10,30 +10,33 @@ enum ChessAssetImage {
       return cached
     }
 
-    let assetName = "\(theme.resourcePrefix)\(imageName)"
-    let image: UIImage?
-
-    if let image = UIImage(named: assetName) {
-      let processed = processedImage(from: image)
-      cache.setObject(processed, forKey: cacheKey)
-      return processed
-    }
-
-    if let url = Bundle.main.url(forResource: assetName, withExtension: "png", subdirectory: theme.resourceFolder) {
-      image = UIImage(contentsOfFile: url.path)
-    } else if let url = Bundle.main.url(forResource: assetName, withExtension: "png") {
-      image = UIImage(contentsOfFile: url.path)
-    } else {
-      image = nil
-    }
-
-    guard let image else {
+    guard let image = loadUIImage(theme: theme, imageName: imageName) else {
       return nil
     }
 
     let processed = processedImage(from: image)
     cache.setObject(processed, forKey: cacheKey)
     return processed
+  }
+
+  // SKIP: On Android, replace this UIKit-specific loader with Compose
+  // painterResource or a SkipUI Image backed by the bundled piece resource.
+  private static func loadUIImage(theme: PieceTheme, imageName: String) -> UIImage? {
+    let assetName = "\(theme.resourcePrefix)\(imageName)"
+
+    if let image = UIImage(named: assetName) {
+      return image
+    }
+
+    if let url = Bundle.main.url(forResource: assetName, withExtension: "png", subdirectory: theme.resourceFolder) {
+      return UIImage(contentsOfFile: url.path)
+    }
+
+    if let url = Bundle.main.url(forResource: assetName, withExtension: "png") {
+      return UIImage(contentsOfFile: url.path)
+    }
+
+    return nil
   }
 
   private static func processedImage(from image: UIImage) -> UIImage {

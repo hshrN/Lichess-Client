@@ -1,19 +1,28 @@
 import Foundation
+#if canImport(Security)
 import Security
+#endif
 
 struct LichessAccountSession {
   var accessToken: String
   var username: String
 }
 
-enum LichessAuthStore {
-  private static let service = "app.bitrig.lichess-board.auth"
-  private static let accessTokenKey = "access-token"
-  private static let usernameKey = "username"
-  private static let legacyTokenKey = "lichessAccessToken"
-  private static let legacyUsernameKey = "lichessUsername"
+protocol AuthTokenStoring {
+  func loadSession() -> LichessAccountSession?
+  func saveSession(accessToken: String, username: String)
+  func clearSession()
+}
 
-  static func loadSession() -> LichessAccountSession? {
+#if canImport(Security)
+struct KeychainAuthTokenStore: AuthTokenStoring {
+  private let service = "app.bitrig.lichess-board.auth"
+  private let accessTokenKey = "access-token"
+  private let usernameKey = "username"
+  private let legacyTokenKey = "lichessAccessToken"
+  private let legacyUsernameKey = "lichessUsername"
+
+  func loadSession() -> LichessAccountSession? {
     migrateLegacySessionIfNeeded()
 
     guard
@@ -28,17 +37,17 @@ enum LichessAuthStore {
     return LichessAccountSession(accessToken: accessToken, username: username)
   }
 
-  static func saveSession(accessToken: String, username: String) {
+  func saveSession(accessToken: String, username: String) {
     write(accessToken, account: accessTokenKey)
     write(username, account: usernameKey)
   }
 
-  static func clearSession() {
+  func clearSession() {
     delete(account: accessTokenKey)
     delete(account: usernameKey)
   }
 
-  private static func migrateLegacySessionIfNeeded() {
+  private func migrateLegacySessionIfNeeded() {
     guard read(account: accessTokenKey) == nil || read(account: usernameKey) == nil else {
       clearLegacySession()
       return
@@ -59,13 +68,13 @@ enum LichessAuthStore {
     clearLegacySession()
   }
 
-  private static func clearLegacySession() {
+  private func clearLegacySession() {
     let defaults = UserDefaults.standard
     defaults.removeObject(forKey: legacyTokenKey)
     defaults.removeObject(forKey: legacyUsernameKey)
   }
 
-  private static func read(account: String) -> String? {
+  private func read(account: String) -> String? {
     let query: [CFString: Any] = [
       kSecClass: kSecClassGenericPassword,
       kSecAttrService: service,
@@ -83,7 +92,7 @@ enum LichessAuthStore {
     return String(data: data, encoding: .utf8)
   }
 
-  private static func write(_ value: String, account: String) {
+  private func write(_ value: String, account: String) {
     let data = Data(value.utf8)
     let query: [CFString: Any] = [
       kSecClass: kSecClassGenericPassword,
@@ -105,7 +114,7 @@ enum LichessAuthStore {
     }
   }
 
-  private static func delete(account: String) {
+  private func delete(account: String) {
     let query: [CFString: Any] = [
       kSecClass: kSecClassGenericPassword,
       kSecAttrService: service,
@@ -113,5 +122,39 @@ enum LichessAuthStore {
     ]
 
     SecItemDelete(query as CFDictionary)
+  }
+}
+#else
+
+/// Placeholder for platforms without Apple's Security framework.
+/// The Skip conversion must replace this with cross-platform secure storage.
+struct KeychainAuthTokenStore: AuthTokenStoring {
+  func loadSession() -> LichessAccountSession? {
+    nil
+  }
+
+  func saveSession(accessToken: String, username: String) {
+    // Intentionally empty until the Skip secure-storage implementation is wired.
+  }
+
+  func clearSession() {
+    // Intentionally empty until the Skip secure-storage implementation is wired.
+  }
+}
+#endif
+
+enum LichessAuthStore {
+  private static let store: AuthTokenStoring = KeychainAuthTokenStore()
+
+  static func loadSession() -> LichessAccountSession? {
+    store.loadSession()
+  }
+
+  static func saveSession(accessToken: String, username: String) {
+    store.saveSession(accessToken: accessToken, username: username)
+  }
+
+  static func clearSession() {
+    store.clearSession()
   }
 }

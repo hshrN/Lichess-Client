@@ -1,0 +1,38 @@
+// TEMPLATE — not a live manifest.
+//
+// Generate the real package with `skip init`, then merge the needed pieces
+// into that generated Package.swift. This sketch shows the Skip package,
+// SkipUI, and SkipFoundation dependencies plus the skipstone build plugin.
+// For the recommended Fuse configuration, verify whether the generated
+// manifest should use SkipFuseUI instead of SkipUI before building.
+
+// swift-tools-version: 5.9
+
+import PackageDescription
+
+let package = Package(
+  name: "LichessBoard",
+  platforms: [
+    .iOS(.v16)
+  ],
+  products: [
+    .library(name: "LichessBoard", targets: ["LichessBoard"])
+  ],
+  dependencies: [
+    .package(url: "https://github.com/skiptools/skip.git", from: "1.0.0"),
+    .package(url: "https://github.com/skiptools/skip-ui.git", from: "1.0.0"),
+    .package(url: "https://github.com/skiptools/skip-foundation.git", from: "1.0.0")
+  ],
+  targets: [
+    .target(
+      name: "LichessBoard",
+      dependencies: [
+        .product(name: "SkipUI", package: "skip-ui"),
+        .product(name: "SkipFoundation", package: "skip-foundation")
+      ],
+      plugins: [
+        .plugin(name: "skipstone", package: "skip")
+      ]
+    )
+  ]
+)

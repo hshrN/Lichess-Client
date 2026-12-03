@@ -44,8 +44,16 @@ The app now has a mixed state:
 - Board interaction is gated until `gameFull` has loaded and the live board state is ready
 - Public seek now force-refreshes the event stream before posting the seek, so `gameStart` events are less likely to be missed
 - Public seek omits `color` when the selected color is random, matching Lichess guidance to leave it empty
+- Short-lived Board API requests use a FIFO single-flight client with a full 60-second 429 cooldown and one retry.
+- Event and game streams reconnect with deterministic backoff; a reconnected game stream resyncs from the server's replayed `gameFull` event.
+- Bot Match Test and Rules Lab are hidden behind the opt-in internal developer-tools flag.
+- Outgoing direct challenges can be canceled and expire automatically after 60 seconds.
 
-Some flows are still incomplete, especially draw/takeback/claim actions, promotion choice UI, stronger seek/challenge UX, and robust reconnect handling.
+Some flows are still incomplete, especially draw/takeback/claim actions, promotion choice UI, and stronger seek/challenge UX.
+
+## Android (Skip)
+
+Android readiness is staged for a future Skip conversion: the platform-sensitive seams are guarded or documented while `App/` and the XcodeGen project remain the iOS source of truth; see the [Skip conversion runbook](SKIP.md) for the prepared scaffolding, dependency risks, and remaining macOS work.
 
 ## Authentication
 
@@ -114,6 +122,7 @@ Primary endpoints planned for the app:
 - `POST /api/challenge/{username}`
 - `POST /api/challenge/{challengeId}/accept`
 - `POST /api/challenge/{challengeId}/decline`
+- `POST /api/challenge/{challengeId}/cancel`
 
 The global event stream should be opened before creating real-time seeks so the app does not miss a fast game-start event.
 The app now opens the event stream and transitions into a game screen on `gameStart`, then opens the per-game stream and rebuilds the board from `initialFen` plus UCI move history.
@@ -179,10 +188,11 @@ The current implementation is split into:
 - `LichessClientModel`: app state, OAuth session handling, live Lichess networking, and stream reconciliation.
 - `LichessModels`: strongly typed app models and enums.
 - `LichessBoardAPI`: authenticated URL request construction for Board API calls and challenge flows.
+- `LichessAPIClient`: FIFO single-flight execution for short-lived Board API requests, including 429 cooldown and retry handling.
 - `LichessPlayerParser`: pure parser for followed-player NDJSON rows, with bot parsing support kept off the main rapid flow.
 - `LichessBoardPositionBuilder`: pure board reconstruction from `initialFen` plus Lichess UCI move history.
 - `LichessStreamEvents`: typed decoders for event-stream and game-stream JSON rows.
-- Challenge/following request builders for `GET /api/rel/following`, `GET /api/challenge`, direct challenge creation, accept, and decline.
+- Challenge/following request builders for `GET /api/rel/following`, `GET /api/challenge`, direct challenge creation, accept, decline, and cancel.
 - Reusable board files for themed rendering, asset loading, preview, and sounds.
 - SwiftUI screen files for the board, pairing, challenges, settings, and header.
 
@@ -211,6 +221,7 @@ Current coverage:
 - Event-stream and game-stream payload decoding for game start, full game state, chat, opponent presence, and challenges.
 - Board reconstruction from `startpos`, custom FEN, UCI move history, and promotion moves.
 - Regression coverage for preserving non-standard initial positions during game stream updates.
+- API queue serialization, 429 cooldown/retry behavior, HTTP failures, reconnect backoff, and direct-challenge cancel request construction.
 
 These tests intentionally do not call the live Lichess API. Live pairing, challenges, and move submission can create real games and depend on account state, opponent availability, rate limits, and Lichess stream timing. Integration tests for those flows should use a dedicated test account and be kept separate from the default unit test suite.
 
@@ -219,9 +230,13 @@ These tests intentionally do not call the live Lichess API. Live pairing, challe
 1. Add draw, takeback, claim, and berserk actions to the live game UI. Done for action submission; offer-state UI can be improved later.
 2. Add promotion choice UI instead of defaulting promotions to queen.
 3. Improve rapid seek and player challenge UX.
-4. Improve event/game stream reconnect behavior and cancellation semantics.
+4. Improve event/game stream reconnect behavior and cancellation semantics. Done with run-ID-guarded backoff loops and `gameFull` resync.
 5. Replace the remaining ad hoc JSON parsing with stronger typed decoding.
-6. Add focused unit tests for request construction, NDJSON parsing, and game-state reduction. Request construction, stream decoding, player parsing, and board reconstruction tests are started.
+6. Add focused unit tests for request construction, NDJSON parsing, and game-state reduction. Request construction, stream decoding, player parsing, board reconstruction, API queue/cooldown, and reconnect-backoff tests are covered.
+7. Add a single-flight API client with 429 cooldown. Done.
+8. Add stream reconnect with backoff and gameFull resync. Done.
+9. Dev-flag the test views. Done.
+10. Add direct-challenge cancel and timeout handling. Done.
 
 ## Fair Play Requirements
 

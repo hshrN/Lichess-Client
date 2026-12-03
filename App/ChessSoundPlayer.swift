@@ -1,5 +1,9 @@
+#if canImport(AVFoundation)
 import AVFoundation
+#endif
+#if canImport(AudioToolbox)
 import AudioToolbox
+#endif
 import ChessKit
 import Foundation
 
@@ -7,12 +11,16 @@ import Foundation
 final class ChessSoundPlayer {
   static let shared = ChessSoundPlayer()
 
+#if canImport(AVFoundation)
   private var players: [String: AVAudioPlayer] = [:]
+#endif
+#if canImport(AudioToolbox)
   private let fallbackSystemSounds: [String: SystemSoundID] = [
     "move": 1104,
     "capture": 1157,
     "check": 1114
   ]
+#endif
 
   func play(for move: Move) {
     guard AppPreferences.soundEnabled else {
@@ -36,6 +44,7 @@ final class ChessSoundPlayer {
   }
 
   private func play(named name: String) {
+#if canImport(AVFoundation)
     let player: AVAudioPlayer
     if let cached = players[name] {
       player = cached
@@ -52,12 +61,20 @@ final class ChessSoundPlayer {
 
     player.currentTime = 0
     player.play()
+#else
+    // Skip/Android has no AVFoundation playback path here yet.
+    playFallback(named: name)
+#endif
   }
 
   private func playFallback(named name: String) {
+#if canImport(AudioToolbox)
     guard let soundID = fallbackSystemSounds[name] else {
       return
     }
     AudioServicesPlaySystemSound(soundID)
+#else
+    _ = name
+#endif
   }
 }
