@@ -139,6 +139,7 @@ final class LichessBoardAPITests: XCTestCase {
   func testChallengeDecisionRequests() throws {
     let accept = api.acceptChallengeRequest(challengeId: "challenge-id")
     let decline = api.declineChallengeRequest(challengeId: "challenge-id", reason: .tooFast)
+    let cancel = api.cancelChallengeRequest(challengeId: "challenge-id")
     let declineBody = try formBody(from: decline)
 
     XCTAssertEqual(accept.url?.absoluteString, "https://lichess.org/api/challenge/challenge-id/accept")
@@ -146,6 +147,9 @@ final class LichessBoardAPITests: XCTestCase {
     XCTAssertEqual(decline.url?.absoluteString, "https://lichess.org/api/challenge/challenge-id/decline")
     XCTAssertEqual(decline.httpMethod, "POST")
     XCTAssertEqual(declineBody["reason"], "tooFast")
+    XCTAssertEqual(cancel.url?.absoluteString, "https://lichess.org/api/challenge/challenge-id/cancel")
+    XCTAssertEqual(cancel.httpMethod, "POST")
+    XCTAssertEqual(cancel.value(forHTTPHeaderField: "Authorization"), "Bearer test-token")
   }
 
   private func formBody(from request: URLRequest) throws -> [String: String] {

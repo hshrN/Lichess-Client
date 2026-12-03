@@ -6,6 +6,7 @@ struct ConnectionSettingsView: View {
   @AppStorage(AppPreferences.boardStyleKey) private var boardStyleRawValue = BoardStyle.walnut.rawValue
   @AppStorage(AppPreferences.soundEnabledKey) private var soundEnabled = AppPreferences.soundEnabled
   @AppStorage(AppPreferences.autoPromoteToQueenKey) private var autoPromoteToQueen = AppPreferences.autoPromoteToQueen
+  @AppStorage("devToolsEnabled") private var devToolsEnabled = false
   @Bindable var model: LichessClientModel
 
   var body: some View {
@@ -72,13 +73,21 @@ struct ConnectionSettingsView: View {
         Text("Testing")
           .font(.headline)
 
-        NavigationLink("Bot Match Test", destination: BotMatchTestView(model: model))
-        NavigationLink("Rules Lab", destination: ChessRulesLabView())
+        Toggle("Developer tools (internal testing)", isOn: $devToolsEnabled)
 
-        Text("Use bots for live stream and move submission checks. Use Rules Lab for deterministic legality checks like castling, check response, en passant, and promotion.")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
+        if DevFlags.isEnabled {
+          NavigationLink("Bot Match Test", destination: BotMatchTestView(model: model))
+          NavigationLink("Rules Lab", destination: ChessRulesLabView())
+
+          Text("Use bots for live stream and move submission checks. Use Rules Lab for deterministic legality checks like castling, check response, en passant, and promotion.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        } else {
+          Text("Internal testing views are hidden.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
       }
 
       Divider()

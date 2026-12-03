@@ -110,6 +110,16 @@ struct RapidHomeView: View {
             .foregroundStyle(.secondary)
             .lineLimit(1)
           Spacer()
+
+          Button("Cancel", systemImage: "xmark.circle") {
+            Task {
+              await model.cancelPendingDirectChallenge()
+            }
+          }
+          .labelStyle(.titleAndIcon)
+          .font(.subheadline.weight(.semibold))
+          .buttonStyle(.bordered)
+          .disabled(model.pendingDirectChallengeID == nil || model.isCancellingDirectChallenge)
         }
       }
     }

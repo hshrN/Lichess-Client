@@ -40,9 +40,11 @@ final class LichessClientModel {
   var isSubmittingGameAction = false
   var isSubmittingChallengeAction = false
   var isSendingDirectChallenge = false
+  var isCancellingDirectChallenge = false
   var pendingDirectChallengeOpponent: String?
   var pendingDirectChallengeLabel: String?
   var pendingDirectChallengeKind: PendingDirectChallengeKind?
+  var pendingDirectChallengeID: String?
   var opponentPresenceMessage: String?
   var canClaimVictory = false
   var canClaimDraw = false
@@ -53,7 +55,10 @@ final class LichessClientModel {
   private var seekTask: Task<Void, Never>?
   private var gameStreamTask: Task<Void, Never>?
   private var seekTimeoutTask: Task<Void, Never>?
+  private var directChallengeTimeoutTask: Task<Void, Never>?
   private var eventStreamRunID = UUID()
+  private var gameStreamRunID = UUID()
+  private let apiClient = LichessAPIClient()
 
   init() {
     if let session = LichessAuthStore.loadSession() {
@@ -150,14 +155,20 @@ final class LichessClientModel {
     seekTimeoutTask = nil
     eventStreamTask?.cancel()
     eventStreamTask = nil
+    eventStreamRunID = UUID()
     gameStreamTask?.cancel()
     gameStreamTask = nil
+    gameStreamRunID = UUID()
     streamState = .disconnected
     isSearching = false
     isSendingDirectChallenge = false
+    isCancellingDirectChallenge = false
+    directChallengeTimeoutTask?.cancel()
+    directChallengeTimeoutTask = nil
     pendingDirectChallengeOpponent = nil
     pendingDirectChallengeLabel = nil
     pendingDirectChallengeKind = nil
+    pendingDirectChallengeID = nil
     events.insert(
       LichessEvent(title: "Signed out", detail: "Lichess authorization removed.", systemImage: "person.crop.circle.badge.xmark"),
       at: 0
@@ -279,19 +290,11 @@ final class LichessClientModel {
     }
 
     do {
-      let (bytes, response) = try await URLSession.shared.bytes(for: api.followingRequest())
-      guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-        events.insert(
-          LichessEvent(title: "Following refresh failed", detail: "Lichess rejected the request.", systemImage: "exclamationmark.triangle"),
-          at: 0
-        )
-        return
-      }
-
+      let data = try await apiClient.data(for: api.followingRequest())
       var loadedPlayers: [LichessFollowedPlayer] = []
-      for try await line in bytes.lines {
-        guard let data = line.data(using: .utf8), !line.isEmpty else { continue }
-        if let player = try? LichessPlayerParser.parseFollowedPlayer(from: data) {
+      for line in String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline) {
+        let lineData = Data(line.utf8)
+        if let player = try? LichessPlayerParser.parseFollowedPlayer(from: lineData) {
           loadedPlayers.append(player)
         }
       }
@@ -337,19 +340,11 @@ final class LichessClientModel {
     }
 
     do {
-      let (bytes, response) = try await URLSession.shared.bytes(for: api.onlineBotsRequest())
-      guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-        events.insert(
-          LichessEvent(title: "Bot list refresh failed", detail: "Lichess rejected the request.", systemImage: "exclamationmark.triangle"),
-          at: 0
-        )
-        return
-      }
-
+      let data = try await apiClient.data(for: api.onlineBotsRequest())
       var loadedBots: [LichessBotPlayer] = []
-      for try await line in bytes.lines {
-        guard let data = line.data(using: .utf8), !line.isEmpty else { continue }
-        if let bot = try? LichessPlayerParser.parseBotPlayer(from: data) {
+      for line in String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline) {
+        let lineData = Data(line.utf8)
+        if let bot = try? LichessPlayerParser.parseBotPlayer(from: lineData) {
           loadedBots.append(bot)
         }
       }
@@ -391,13 +386,20 @@ final class LichessClientModel {
   }
 
   func returnHome() {
+    directChallengeTimeoutTask?.cancel()
+    directChallengeTimeoutTask = nil
+    gameStreamTask?.cancel()
+    gameStreamTask = nil
+    gameStreamRunID = UUID()
     isInGame = false
     hasLoadedGameState = false
     isSearching = false
     isSendingDirectChallenge = false
+    isCancellingDirectChallenge = false
     pendingDirectChallengeOpponent = nil
     pendingDirectChallengeLabel = nil
     pendingDirectChallengeKind = nil
+    pendingDirectChallengeID = nil
     selectedSquare = nil
     activeInitialFEN = nil
     opponentPresenceMessage = nil
@@ -548,14 +550,7 @@ final class LichessClientModel {
     Task { [weak self] in
       guard let self else { return }
       do {
-        let (_, response) = try await URLSession.shared.data(for: self.api.moveRequest(gameId: self.activeGame.id, move: move))
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-          await self.recordEvent(title: "Move failed", detail: move, icon: "exclamationmark.triangle")
-          await MainActor.run {
-            self.isSubmittingMove = false
-          }
-          return
-        }
+        _ = try await self.apiClient.data(for: self.api.moveRequest(gameId: self.activeGame.id, move: move))
         await MainActor.run {
           self.applyConfirmedLocalMove(move)
           self.isSubmittingMove = false
@@ -618,15 +613,7 @@ final class LichessClientModel {
     Task { [weak self] in
       guard let self else { return }
       do {
-        let (_, response) = try await URLSession.shared.data(for: self.api.chatRequest(gameId: self.activeGame.id, room: room, text: text))
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-          await self.recordEvent(title: "Chat failed", detail: text, icon: "exclamationmark.triangle")
-          await MainActor.run {
-            self.draftMessage = text
-            self.isSendingChat = false
-          }
-          return
-        }
+        _ = try await self.apiClient.data(for: self.api.chatRequest(gameId: self.activeGame.id, room: room, text: text))
         await self.recordEvent(title: "Chat sent", detail: text, icon: "paperplane")
         await MainActor.run {
           self.isSendingChat = false
@@ -686,10 +673,10 @@ final class LichessClientModel {
     if forceRestart {
       eventStreamTask?.cancel()
       eventStreamTask = nil
+      eventStreamRunID = UUID()
     }
     guard eventStreamTask == nil else { return }
 
-    let request = api.eventStreamRequest()
     let runID = UUID()
     eventStreamRunID = runID
     eventStreamTask = Task { [weak self] in
@@ -702,26 +689,57 @@ final class LichessClientModel {
         }
       }
 
+      await self.runEventStream(runID: runID)
+    }
+  }
+
+  private func runEventStream(runID: UUID) async {
+    var backoff = ReconnectBackoff()
+    var reconnectEventRecorded = false
+
+    while eventStreamRunID == runID, isConfigured, !Task.isCancelled {
+      var disconnectDetail = "The event stream ended."
+
       do {
-        let (bytes, response) = try await URLSession.shared.bytes(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-          await self.recordEvent(title: "Event stream failed", detail: "Lichess rejected the event stream.", icon: "exclamationmark.triangle")
-          return
+        let (bytes, response) = try await URLSession.shared.bytes(for: api.eventStreamRequest())
+        try Task.checkCancellation()
+        guard let http = response as? HTTPURLResponse else {
+          throw LichessAPIError.invalidResponse
         }
-        await MainActor.run {
-          self.streamState = .connected
+        guard (200..<300).contains(http.statusCode) else {
+          throw LichessAPIError.http(statusCode: http.statusCode, body: nil)
         }
-        await self.recordEvent(title: "Event stream open", detail: "Waiting for game and challenge events.", icon: "antenna.radiowaves.left.and.right")
+
+        streamState = .connected
+        backoff.reset()
+        reconnectEventRecorded = false
+        recordEvent(title: "Event stream open", detail: "Waiting for game and challenge events.", icon: "antenna.radiowaves.left.and.right")
 
         for try await line in bytes.lines {
-          guard !Task.isCancelled else { return }
+          try Task.checkCancellation()
           guard let data = line.data(using: .utf8), !line.isEmpty else { continue }
-          await self.handleEventStreamLine(data)
+          handleEventStreamLine(data)
         }
       } catch is CancellationError {
         return
       } catch {
-        await self.recordEvent(title: "Event stream disconnected", detail: error.localizedDescription, icon: "exclamationmark.triangle")
+        disconnectDetail = error.localizedDescription
+      }
+
+      guard eventStreamRunID == runID, isConfigured, !Task.isCancelled else { return }
+
+      streamState = .reconnecting
+      if !reconnectEventRecorded {
+        recordEvent(title: "Event stream reconnecting", detail: disconnectDetail, icon: "arrow.triangle.2.circlepath")
+        reconnectEventRecorded = true
+      }
+
+      do {
+        try await Task.sleep(for: .seconds(backoff.nextDelay()))
+      } catch is CancellationError {
+        return
+      } catch {
+        return
       }
     }
   }
@@ -732,10 +750,10 @@ final class LichessClientModel {
     case "gameStart":
       guard let event = try? JSONDecoder().decode(GameStartEvent.self, from: data) else { return }
       isSearching = false
-      isSendingDirectChallenge = false
-      pendingDirectChallengeOpponent = nil
-      pendingDirectChallengeLabel = nil
-      pendingDirectChallengeKind = nil
+      if let pendingDirectChallengeID {
+        updateChallengeStatus(id: pendingDirectChallengeID, status: .accepted)
+      }
+      clearPendingDirectChallenge()
       seekTask?.cancel()
       seekTask = nil
       seekTimeoutTask?.cancel()
@@ -787,11 +805,8 @@ final class LichessClientModel {
     case "challengeDeclined":
       guard let event = try? JSONDecoder().decode(ChallengeEvent.self, from: data) else { return }
       updateChallengeStatus(id: event.challenge.id, status: .declined)
-      if pendingDirectChallengeOpponent == event.challenge.destUser?.name || pendingDirectChallengeOpponent == event.challenge.challenger.name {
-        isSendingDirectChallenge = false
-        pendingDirectChallengeOpponent = nil
-        pendingDirectChallengeLabel = nil
-        pendingDirectChallengeKind = nil
+      if isPendingDirectChallenge(event.challenge) {
+        clearPendingDirectChallenge()
       }
       events.insert(
         LichessEvent(title: "Challenge declined", detail: event.challenge.destUser?.name ?? event.challenge.challenger.name, systemImage: "xmark.circle"),
@@ -800,11 +815,8 @@ final class LichessClientModel {
     case "challengeCanceled":
       guard let event = try? JSONDecoder().decode(ChallengeEvent.self, from: data) else { return }
       updateChallengeStatus(id: event.challenge.id, status: .canceled)
-      if pendingDirectChallengeOpponent == event.challenge.destUser?.name || pendingDirectChallengeOpponent == event.challenge.challenger.name {
-        isSendingDirectChallenge = false
-        pendingDirectChallengeOpponent = nil
-        pendingDirectChallengeLabel = nil
-        pendingDirectChallengeKind = nil
+      if isPendingDirectChallenge(event.challenge) {
+        clearPendingDirectChallenge()
       }
       events.insert(
         LichessEvent(title: "Challenge canceled", detail: event.challenge.destUser?.name ?? event.challenge.challenger.name, systemImage: "xmark.circle"),
@@ -840,26 +852,15 @@ final class LichessClientModel {
     }
 
     isSendingDirectChallenge = true
+    pendingDirectChallengeID = nil
     pendingDirectChallengeOpponent = username
     pendingDirectChallengeLabel = "\(username) • \(preset.title)"
     pendingDirectChallengeKind = kind
 
     do {
-      let (data, response) = try await URLSession.shared.data(for: api.challengeRequest(username: username, preset: preset))
-      guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-        let message = String(data: data, encoding: .utf8) ?? "Challenge failed."
-        isSendingDirectChallenge = false
-        pendingDirectChallengeOpponent = nil
-        pendingDirectChallengeLabel = nil
-        pendingDirectChallengeKind = nil
-        events.insert(
-          LichessEvent(title: "Challenge failed", detail: message, systemImage: "exclamationmark.triangle"),
-          at: 0
-        )
-        return
-      }
-
-      let challengeID = (try? JSONDecoder().decode(ChallengeCreateResponse.self, from: data).challenge.id) ?? UUID().uuidString
+      let data = try await apiClient.data(for: api.challengeRequest(username: username, preset: preset))
+      let challengeID = try JSONDecoder().decode(ChallengeCreateResponse.self, from: data).challenge.id
+      pendingDirectChallengeID = challengeID
       challenges.removeAll { $0.id == challengeID }
       challenges.insert(
         LichessChallenge(
@@ -872,20 +873,85 @@ final class LichessClientModel {
         ),
         at: 0
       )
+      startDirectChallengeTimeout(for: challengeID)
       events.insert(
         LichessEvent(title: "Challenge sent", detail: "\(username) • \(preset.title)", systemImage: icon),
         at: 0
       )
     } catch {
-      isSendingDirectChallenge = false
-      pendingDirectChallengeOpponent = nil
-      pendingDirectChallengeLabel = nil
-      pendingDirectChallengeKind = nil
+      clearPendingDirectChallenge()
       events.insert(
         LichessEvent(title: "Challenge failed", detail: error.localizedDescription, systemImage: "exclamationmark.triangle"),
         at: 0
       )
     }
+  }
+
+  func cancelPendingDirectChallenge() async {
+    guard isConfigured,
+          !isCancellingDirectChallenge,
+          let challengeID = pendingDirectChallengeID else {
+      return
+    }
+
+    isCancellingDirectChallenge = true
+    defer { isCancellingDirectChallenge = false }
+
+    do {
+      _ = try await apiClient.data(for: api.cancelChallengeRequest(challengeId: challengeID))
+      updateChallengeStatus(id: challengeID, status: .canceled)
+      let detail = pendingDirectChallengeLabel ?? challengeID
+      clearPendingDirectChallenge()
+      events.insert(
+        LichessEvent(title: "Challenge canceled", detail: detail, systemImage: "xmark.circle"),
+        at: 0
+      )
+    } catch {
+      events.insert(
+        LichessEvent(title: "Challenge cancel failed", detail: error.localizedDescription, systemImage: "exclamationmark.triangle"),
+        at: 0
+      )
+    }
+  }
+
+  private func startDirectChallengeTimeout(for challengeID: String) {
+    directChallengeTimeoutTask?.cancel()
+    directChallengeTimeoutTask = Task { [weak self] in
+      guard let self else { return }
+      do {
+        try await Task.sleep(for: .seconds(60))
+        guard !Task.isCancelled else { return }
+        guard self.pendingDirectChallengeID == challengeID, self.isSendingDirectChallenge else { return }
+
+        self.updateChallengeStatus(id: challengeID, status: .canceled)
+        let detail = self.pendingDirectChallengeLabel ?? challengeID
+        self.clearPendingDirectChallenge()
+        self.events.insert(
+          LichessEvent(title: "Challenge expired", detail: detail, systemImage: "clock.badge.exclamationmark"),
+          at: 0
+        )
+      } catch is CancellationError {
+        return
+      } catch {
+        return
+      }
+    }
+  }
+
+  private func clearPendingDirectChallenge() {
+    directChallengeTimeoutTask?.cancel()
+    directChallengeTimeoutTask = nil
+    isSendingDirectChallenge = false
+    pendingDirectChallengeOpponent = nil
+    pendingDirectChallengeLabel = nil
+    pendingDirectChallengeKind = nil
+    pendingDirectChallengeID = nil
+  }
+
+  private func isPendingDirectChallenge(_ challenge: IncomingChallenge) -> Bool {
+    pendingDirectChallengeID == challenge.id
+      || pendingDirectChallengeOpponent == challenge.destUser?.name
+      || pendingDirectChallengeOpponent == challenge.challenger.name
   }
 
   private func handleSeekFailure(message: String) {
@@ -931,25 +997,76 @@ final class LichessClientModel {
 
   private func startGameStream(gameID: String) {
     gameStreamTask?.cancel()
-    let request = api.gameStreamRequest(gameId: gameID)
+    gameStreamRunID = UUID()
+    let runID = gameStreamRunID
     gameStreamTask = Task { [weak self] in
       guard let self else { return }
+      defer {
+        Task { @MainActor in
+          if self.gameStreamRunID == runID {
+            self.gameStreamTask = nil
+          }
+        }
+      }
+
+      await self.runGameStream(gameID: gameID, runID: runID)
+    }
+  }
+
+  private func runGameStream(gameID: String, runID: UUID) async {
+    var backoff = ReconnectBackoff()
+    var reconnectEventRecorded = false
+
+    while gameStreamRunID == runID,
+          isInGame,
+          activeGame.id == gameID,
+          activeGame.status == "started",
+          !Task.isCancelled {
+      var disconnectDetail = "The game stream ended."
+
       do {
-        let (bytes, response) = try await URLSession.shared.bytes(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-          await self.recordEvent(title: "Game stream failed", detail: "Lichess rejected the game stream.", icon: "exclamationmark.triangle")
-          return
+        let (bytes, response) = try await URLSession.shared.bytes(for: api.gameStreamRequest(gameId: gameID))
+        try Task.checkCancellation()
+        guard let http = response as? HTTPURLResponse else {
+          throw LichessAPIError.invalidResponse
+        }
+        guard (200..<300).contains(http.statusCode) else {
+          throw LichessAPIError.http(statusCode: http.statusCode, body: nil)
         }
 
+        backoff.reset()
+        reconnectEventRecorded = false
+
         for try await line in bytes.lines {
-          guard !Task.isCancelled else { return }
+          try Task.checkCancellation()
           guard let data = line.data(using: .utf8), !line.isEmpty else { continue }
-          await self.handleGameStreamLine(data)
+          handleGameStreamLine(data)
         }
       } catch is CancellationError {
         return
       } catch {
-        await self.recordEvent(title: "Game stream disconnected", detail: error.localizedDescription, icon: "exclamationmark.triangle")
+        disconnectDetail = error.localizedDescription
+      }
+
+      guard gameStreamRunID == runID,
+            isInGame,
+            activeGame.id == gameID,
+            activeGame.status == "started",
+            !Task.isCancelled else {
+        return
+      }
+
+      if !reconnectEventRecorded {
+        recordEvent(title: "Game stream reconnecting", detail: disconnectDetail, icon: "arrow.triangle.2.circlepath")
+        reconnectEventRecorded = true
+      }
+
+      do {
+        try await Task.sleep(for: .seconds(backoff.nextDelay()))
+      } catch is CancellationError {
+        return
+      } catch {
+        return
       }
     }
   }
@@ -1120,11 +1237,7 @@ final class LichessClientModel {
       }
 
       do {
-        let (_, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-          await self.recordEvent(title: "\(title) failed", detail: "Lichess rejected the request.", icon: "exclamationmark.triangle")
-          return
-        }
+        _ = try await self.apiClient.data(for: request)
         await self.recordEvent(title: "\(title) sent", detail: activeGame.id, icon: icon)
       } catch {
         await self.recordEvent(title: "\(title) failed", detail: error.localizedDescription, icon: "exclamationmark.triangle")
@@ -1166,11 +1279,7 @@ final class LichessClientModel {
       }
 
       do {
-        let (_, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-          await self.recordEvent(title: "Challenge response failed", detail: challenge.opponent, icon: "exclamationmark.triangle")
-          return
-        }
+        _ = try await self.apiClient.data(for: request)
         await MainActor.run {
           self.updateChallenge(challenge, status: status)
         }

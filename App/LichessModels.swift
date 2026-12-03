@@ -25,12 +25,14 @@ enum StreamConnectionState: String {
   case disconnected
   case preview
   case connected
+  case reconnecting
 
   var title: String {
     switch self {
     case .disconnected: "Disconnected"
     case .preview: "Preview"
     case .connected: "Connected"
+    case .reconnecting: "Reconnecting"
     }
   }
 }

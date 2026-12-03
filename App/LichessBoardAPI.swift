@@ -110,6 +110,10 @@ struct LichessBoardAPI {
     return request
   }
 
+  func cancelChallengeRequest(challengeId: String) -> URLRequest {
+    postRequest(path: "/api/challenge/\(challengeId)/cancel")
+  }
+
   private func authenticatedRequest(path: String) -> URLRequest {
     var request = URLRequest(url: baseURL.appending(path: path))
     request.setValue("application/x-ndjson", forHTTPHeaderField: "Accept")

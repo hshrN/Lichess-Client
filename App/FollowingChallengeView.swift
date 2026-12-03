@@ -44,6 +44,8 @@ struct FollowingChallengeView: View {
       .background(Color(.tertiarySystemGroupedBackground), in: .rect(cornerRadius: 12))
 
       ForEach(filteredPlayers) { player in
+        let isPending = model.pendingDirectChallengeOpponent == player.username
+
         HStack(spacing: 12) {
           Circle()
             .fill(player.online ? Color.green : Color.secondary.opacity(0.35))
@@ -60,10 +62,14 @@ struct FollowingChallengeView: View {
           Spacer()
 
           Button(
-            model.pendingDirectChallengeOpponent == player.username ? "Waiting…" : "10+5",
-            systemImage: "paperplane.fill"
+            isPending ? "Cancel" : "10+5",
+            systemImage: isPending ? "xmark.circle" : "paperplane.fill"
           ) {
-            if model.isConfigured {
+            if isPending {
+              Task {
+                await model.cancelPendingDirectChallenge()
+              }
+            } else if model.isConfigured {
               Task {
                 await model.challenge(player)
               }
@@ -74,7 +80,7 @@ struct FollowingChallengeView: View {
           .labelStyle(.titleAndIcon)
           .font(.caption.weight(.semibold))
           .buttonStyle(.bordered)
-          .disabled(model.isSendingDirectChallenge)
+          .disabled(model.isCancellingDirectChallenge || (isPending ? model.pendingDirectChallengeID == nil : model.isSendingDirectChallenge))
         }
         .padding(12)
         .background(Color(.tertiarySystemGroupedBackground), in: .rect(cornerRadius: 12))
