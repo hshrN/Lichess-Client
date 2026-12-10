@@ -9,12 +9,17 @@ final class LichessClientModel {
     case bot
   }
 
-  /// One move request awaiting its HTTP response.
+  /// The FEN distinguishes custom boards; the history distinguishes transpositions.
+  private struct MovePosition: Equatable {
+    let moves: [String]
+    let fen: String
+  }
+
   private struct MoveSubmission {
-    let id = UUID()
-    /// Move count when the request was made.
-    let ply: Int
-    /// The board stream has already moved past `ply`.
+    let id: UUID
+    let origin: MovePosition
+    let response: Task<Void, Never>
+    /// Stays true even if a later snapshot returns to the original position.
     var isSuperseded = false
   }
 
@@ -44,7 +49,8 @@ final class LichessClientModel {
   var selectedSquare: BoardSquare?
   var isBoardFlipped = false
   var board = Board()
-  var isSubmittingMove = false
+  var pendingMoveResponse: Task<Void, Never>? { moveSubmission?.response }
+  var isSubmittingMove: Bool { pendingMoveResponse != nil }
   var isSendingChat = false
   var isSubmittingGameAction = false
   var isSubmittingChallengeAction = false
@@ -60,8 +66,11 @@ final class LichessClientModel {
   var pendingPromotion: PendingPromotion?
   private var activeInitialFEN: String?
   private var moveSubmission: MoveSubmission?
-  /// A move applied from its HTTP response that the board stream has not echoed yet.
-  private var unechoedMove: (uci: String, ply: Int)?
+  private var movePosition: MovePosition {
+    MovePosition(moves: activeGame.moves, fen: board.position.fen)
+  }
+  /// The exact history and board already sounded by an HTTP response.
+  private var unechoedPosition: MovePosition?
   private var eventStreamTask: Task<Void, Never>?
   private var seekTask: Task<Void, Never>?
   private var gameStreamTask: Task<Void, Never>?
@@ -562,37 +571,42 @@ final class LichessClientModel {
     }
 
     pendingPromotion = nil
-    isSubmittingMove = true
-    // Capture the game now: it can change before the task starts or finishes.
+    // Capture both the destination game and the board the player moved on.
     let request = api.moveRequest(gameId: activeGame.id, move: move)
-    let submission = MoveSubmission(ply: activeGame.moves.count)
-    moveSubmission = submission
+    let id = UUID()
+    let origin = movePosition
     events.insert(
       LichessEvent(title: "Sending move", detail: move, systemImage: "arrow.up.right.square"),
       at: 0
     )
 
-    Task { [weak self] in
-      guard let self else { return }
+    let response = Task<Void, Never> { [weak self, apiClient] in
       do {
-        _ = try await self.apiClient.data(for: request)
-        guard let current = self.moveSubmission, current.id == submission.id else { return }
-        if !current.isSuperseded {
-          self.applyConfirmedLocalMove(move)
-        }
+        _ = try await apiClient.data(for: request)
+        self?.finishMove(id: id, move: move, error: nil)
       } catch {
-        self.recordEvent(title: "Move failed", detail: error.localizedDescription, icon: "exclamationmark.triangle")
-        guard self.moveSubmission?.id == submission.id else { return }
+        self?.finishMove(id: id, move: move, error: error)
       }
-      self.moveSubmission = nil
-      self.isSubmittingMove = false
+    }
+    moveSubmission = MoveSubmission(id: id, origin: origin, response: response)
+  }
+
+  private func finishMove(id: UUID, move: String, error: Error?) {
+    guard let submission = moveSubmission, submission.id == id else { return }
+    moveSubmission = nil
+    guard !submission.isSuperseded, isInGame, activeGame.status == "started",
+          movePosition == submission.origin else { return }
+
+    if let error {
+      recordEvent(title: "Move failed", detail: error.localizedDescription, icon: "exclamationmark.triangle")
+    } else {
+      applyConfirmedLocalMove(move)
     }
   }
 
   private func abandonMoveSubmission() {
     moveSubmission = nil
-    unechoedMove = nil
-    isSubmittingMove = false
+    unechoedPosition = nil
   }
 
   func selectBoardSquare(_ square: Square) {
@@ -1205,16 +1219,16 @@ final class LichessClientModel {
     activeGame.isMyTurn = board.position.sideToMove == (activeGame.myColor.lowercased() == "white" ? .white : .black)
     pendingPromotion = nil
 
-    if let ply = moveSubmission?.ply, result.moves.count > ply {
+    if let submission = moveSubmission, !submission.isSuperseded, movePosition != submission.origin {
+      // An echo, takeback, or rewritten line is authoritative, even if this
+      // move would still be legal on the replacement board.
       moveSubmission?.isSuperseded = true
     }
 
-    // The move already sounded when its HTTP response applied it, even if an
-    // older snapshot rewound the board before this echo.
     var isOwnEcho = false
-    if let unechoedMove, result.moves.count >= unechoedMove.ply {
-      isOwnEcho = result.moves.count == unechoedMove.ply && result.lastMove == unechoedMove.uci
-      self.unechoedMove = nil
+    if let unechoedPosition, result.moves.count >= unechoedPosition.moves.count {
+      isOwnEcho = movePosition == unechoedPosition
+      self.unechoedPosition = nil
     }
 
     if hasLoadedGameState,
@@ -1264,7 +1278,7 @@ final class LichessClientModel {
 
     board = confirmedBoard
     activeGame.moves.append(move)
-    unechoedMove = (move, activeGame.moves.count)
+    unechoedPosition = movePosition
     activeGame.lastMove = move
     activeGame.isMyTurn = board.position.sideToMove == (activeGame.myColor.lowercased() == "white" ? .white : .black)
     playMoveSound(appliedMove)
