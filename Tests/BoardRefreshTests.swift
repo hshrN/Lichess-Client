@@ -112,13 +112,86 @@ final class BoardRefreshTests: XCTestCase {
       RefreshWire.all(boardPath).dropFirst().first
     }
     _ = try await eventually("Prior stream was not retired") { first.wasStopped ? true : nil }
-    let later = #"{"type":"gameState","moves":"e2e4 e7e5","wtime":20000,"btime":40000,"status":"mate"}"#
-    replacement.openBoard(whiteMillis: 31000, status: "resign", followedBy: later)
-    _ = try await eventually("Final result was lost during refresh") { self.model.activeGame.status == "resign" ? true : nil }
-    _ = try await eventually("Final-only reader did not stop on the exact result") { replacement.wasStopped ? true : nil }
-    XCTAssertEqual(model.activeGame.status, "resign", "A subsequent line overwrote the exact result")
+    replacement.openBoard(whiteMillis: 31000, status: "resign", followedBy: contradictoryMate)
+    try await assertClosedWithFirstResult(replacement)
     XCTAssertEqual(model.activeGame.moves, ["e2e4", "e7e5"])
     XCTAssertEqual(RefreshWire.all(boardPath).count, 2)
+  }
+
+  func testFinishAfterReplacementGETBeforeFirstLineKeepsTheFirstExactResult() async throws {
+    let old = try await openGame()
+    model.refreshMockStream()
+    let replacement = try await eventually("Replacement GET never opened") {
+      RefreshWire.all(boardPath).dropFirst().first
+    }
+    _ = try await eventually("Previous reader not retired") { old.wasStopped ? true : nil }
+    // Headers are in; the board has not received any bytes on this GET.
+    replacement.openHTTP(status: 200)
+    model.handleEventStreamLine(gameFinish)
+    XCTAssertEqual(model.activeGame.status, "finished")
+    replacement.sendBoard(whiteMillis: 31000, status: "resign", followedBy: contradictoryMate)
+    try await assertClosedWithFirstResult(replacement)
+  }
+
+  func testExactFirstSnapshotBeforeAccountFinishAlsoEndsTheHandoff() async throws {
+    _ = try await openGame()
+    model.refreshMockStream()
+    let replacement = try await eventually("Replacement GET never opened") {
+      RefreshWire.all(boardPath).dropFirst().first
+    }
+    replacement.openHTTP(status: 200)
+    // A full snapshot for another game must not complete this handoff.
+    replacement.sendBoard(whiteMillis: 10000, status: "started", gameID: "otherGame")
+    replacement.sendBoard(whiteMillis: 31000, status: "resign", followedBy: contradictoryMate)
+    try await assertClosedWithFirstResult(replacement)
+    model.handleEventStreamLine(gameFinish)
+    XCTAssertEqual(model.activeGame.status, "resign")
+  }
+
+  func testUnrefreshedBoardCanStillReceiveLaterFinalClockUpdates() async throws {
+    let original = try await openGame()
+    try await assertOrdinaryFinalUpdates(on: original)
+  }
+
+  func testHealthyRefreshSnapshotRestoresOrdinaryFinalUpdates() async throws {
+    _ = try await openGame()
+    model.refreshMockStream()
+    let replacement = try await eventually("Replacement GET never opened") {
+      RefreshWire.all(boardPath).dropFirst().first
+    }
+    replacement.openBoard(whiteMillis: 31000)
+    _ = try await eventually("Replacement did not receive its live full snapshot") {
+      self.model.activeGame.whiteTime == "00:31" ? true : nil
+    }
+    try await assertOrdinaryFinalUpdates(on: replacement)
+  }
+
+  private func assertOrdinaryFinalUpdates(on reader: RefreshWire, file: StaticString = #filePath,
+                                          line: UInt = #line) async throws {
+    model.handleEventStreamLine(gameFinish)
+    reader.sendLine(#"{"type":"gameState","moves":"e2e4 e7e5","wtime":28000,"btime":40000,"status":"resign"}"#)
+    reader.sendLine(#"{"type":"gameState","moves":"e2e4 e7e5","wtime":23000,"btime":40000,"status":"resign"}"#)
+    _ = try await eventually("Normal reader lost its later clock update", file: file, line: line) {
+      self.model.activeGame.whiteTime == "00:23" ? true : nil
+    }
+    XCTAssertEqual(model.activeGame.status, "resign", file: file, line: line)
+    XCTAssertFalse(reader.wasStopped, file: file, line: line)
+  }
+
+  private var contradictoryMate: String {
+    #"{"type":"gameState","moves":"e2e4 e7e5","wtime":20000,"btime":40000,"status":"mate"}"#
+  }
+
+  private func assertClosedWithFirstResult(_ reader: RefreshWire, file: StaticString = #filePath,
+                                           line: UInt = #line) async throws {
+    // Wait for closure or for the contradictory line to be applied, not a
+    // momentary observation of "resign" between two buffered lines.
+    _ = try await eventually("Reader neither closed nor processed the buffered terminal", file: file, line: line) {
+      reader.wasStopped || self.model.activeGame.status == "mate" ? true : nil
+    }
+    XCTAssertEqual(model.activeGame.status, "resign", file: file, line: line)
+    XCTAssertEqual(model.activeGame.whiteTime, "00:31", file: file, line: line)
+    XCTAssertTrue(reader.wasStopped, "Refresh kept reading after the exact result", file: file, line: line)
   }
 
   func testFailedFinalHandoffDoesNotStartTheNormalRetryLoop() async throws {
@@ -205,6 +278,10 @@ private final class RefreshWire: URLProtocol {
 
   func openBoard(whiteMillis: Int, status: String = "started", gameID: String = "refreshGame", followedBy: String? = nil) {
     openHTTP(status: 200)
+    sendBoard(whiteMillis: whiteMillis, status: status, gameID: gameID, followedBy: followedBy)
+  }
+
+  func sendBoard(whiteMillis: Int, status: String, gameID: String = "refreshGame", followedBy: String? = nil) {
     let line = #"{"type":"gameFull","id":"\#(gameID)","initialFen":"startpos","speed":"rapid","white":{"name":"White"},"black":{"name":"Black"},"state":{"moves":"e2e4 e7e5","wtime":\#(whiteMillis),"btime":40000,"status":"\#(status)"}}"#
     sendLine([line, followedBy].compactMap { $0 }.joined(separator: "\n"))
   }

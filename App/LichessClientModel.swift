@@ -1085,6 +1085,7 @@ final class LichessClientModel {
 
   private func runGameStream(gameID: String, runID: UUID, allowFinalHandoff: Bool) async {
     var firstAttempt = true
+    var awaitingRefreshSnapshot = allowFinalHandoff
     var backoff = ReconnectBackoff()
     var reconnectEventRecorded = false
 
@@ -1094,14 +1095,14 @@ final class LichessClientModel {
           !Task.isCancelled {
       // A finish can land after Refresh cancels the old reader but before this
       // one starts. Only an explicit handoff gets one read for the exact result.
-      let finalOnly = allowFinalHandoff && firstAttempt && activeGame.status == "finished"
-      guard activeGame.status == "started" || finalOnly else { return }
+      let openForFinal = awaitingRefreshSnapshot && firstAttempt && activeGame.status == "finished"
+      guard activeGame.status == "started" || openForFinal else { return }
       firstAttempt = false
       var disconnectDetail = "The game stream ended."
 
       do {
         let (bytes, response) = try await self.urlSession.bytes(for: api.gameStreamRequest(gameId: gameID))
-        defer { if finalOnly { bytes.task.cancel() } }
+        defer { if awaitingRefreshSnapshot { bytes.task.cancel() } }
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse else {
           throw LichessAPIError.invalidResponse
@@ -1115,10 +1116,15 @@ final class LichessClientModel {
 
         for try await line in bytes.lines {
           try Task.checkCancellation()
-          if finalOnly, activeGame.status != "finished" { return }
+          if awaitingRefreshSnapshot, hasExactBoardResult { return }
           guard let data = line.data(using: .utf8), !line.isEmpty else { continue }
-          handleGameStreamLine(data)
-          if finalOnly, activeGame.status != "finished" { return }
+          let appliedFull = handleGameStreamLine(data)
+          if awaitingRefreshSnapshot {
+            // Finish may have arrived while this request was waiting for bytes.
+            // A live full snapshot completes the handoff; later updates are ordinary.
+            if hasExactBoardResult { return }
+            if appliedFull, Self.isPlayingStatus(activeGame.status) { awaitingRefreshSnapshot = false }
+          }
         }
       } catch is CancellationError {
         return
@@ -1126,7 +1132,7 @@ final class LichessClientModel {
         disconnectDetail = error.localizedDescription
       }
 
-      guard !finalOnly, gameStreamRunID == runID,
+      guard !openForFinal, gameStreamRunID == runID,
             isInGame,
             activeGame.id == gameID,
             activeGame.status == "started",
@@ -1155,21 +1161,27 @@ final class LichessClientModel {
     status == "created" || status == "started"
   }
 
+  private var hasExactBoardResult: Bool {
+    activeGame.status != "finished" && !Self.isPlayingStatus(activeGame.status)
+  }
+
   private func canApplyBoardStatus(_ incoming: String) -> Bool {
     Self.isPlayingStatus(activeGame.status) || !Self.isPlayingStatus(incoming)
   }
 
-  func handleGameStreamLine(_ data: Data) {
-    guard let envelope = try? JSONDecoder().decode(EventEnvelope.self, from: data) else { return }
+  /// True only when this line supplied an accepted full board snapshot.
+  @discardableResult
+  func handleGameStreamLine(_ data: Data) -> Bool {
+    guard let envelope = try? JSONDecoder().decode(EventEnvelope.self, from: data) else { return false }
 
     switch envelope.type {
     case "gameFull":
       guard let event = try? JSONDecoder().decode(GameFullEvent.self, from: data),
-            event.id == activeGame.id else { return }
+            event.id == activeGame.id else { return false }
       let acceptsStatus = canApplyBoardStatus(event.state.status)
       // Finish can beat even the first snapshot. Keep that first FEN so a
       // later terminal move list can still be replayed on a custom board.
-      guard acceptsStatus || (!hasLoadedGameState && activeGame.status == "finished") else { return }
+      guard acceptsStatus || (!hasLoadedGameState && activeGame.status == "finished") else { return false }
       let myColor = activeGame.myColor.lowercased() == "white" ? "white" : "black"
       let meIsWhite = myColor == "white"
       let opponentPlayer = meIsWhite ? event.black : event.white
@@ -1190,9 +1202,10 @@ final class LichessClientModel {
         LichessEvent(title: "Board ready", detail: "Live game state loaded.", systemImage: "checkmark.circle"),
         at: 0
       )
+      return true
     case "gameState":
       guard let event = try? JSONDecoder().decode(GameStateEvent.self, from: data),
-            canApplyBoardStatus(event.status) else { return }
+            canApplyBoardStatus(event.status) else { return false }
       let meIsWhite = activeGame.myColor.lowercased() == "white"
       let previousStatus = activeGame.status
       activeGame.status = event.status
@@ -1208,11 +1221,11 @@ final class LichessClientModel {
         )
       }
     case "chatLine":
-      guard let line = try? JSONDecoder().decode(ChatLineEvent.self, from: data) else { return }
+      guard let line = try? JSONDecoder().decode(ChatLineEvent.self, from: data) else { return false }
       let room = line.room == "spectator" ? ChatRoom.spectator : .player
       activeGame.chat.insert(ChatLine(user: line.username, text: line.text, room: room), at: 0)
     case "opponentGone":
-      guard let event = try? JSONDecoder().decode(OpponentGoneEvent.self, from: data) else { return }
+      guard let event = try? JSONDecoder().decode(OpponentGoneEvent.self, from: data) else { return false }
       let detail: String
       if event.gone {
         let winText = event.claimWinInSeconds.map { $0 <= 0 ? "Win can be claimed." : "Win in \($0)s." }
@@ -1235,6 +1248,7 @@ final class LichessClientModel {
     default:
       break
     }
+    return false
   }
 
   private func updateBoardState(initialFEN: String?, movesString: String) {
