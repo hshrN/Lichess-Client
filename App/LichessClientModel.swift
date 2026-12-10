@@ -219,6 +219,10 @@ final class LichessClientModel {
     }
 
     startEventStreamIfNeeded(forceRestart: true)
+    if isInGame, activeGame.status == "started", !activeGame.id.isEmpty {
+      // A replayed gameStart intentionally does not restart the current board.
+      startGameStream(gameID: activeGame.id, allowFinalHandoff: true)
+    }
     events.insert(
       LichessEvent(
         title: "Stream ready",
@@ -1061,7 +1065,7 @@ final class LichessClientModel {
     return String(format: "%02d:%02d", minutes, remainder)
   }
 
-  private func startGameStream(gameID: String) {
+  private func startGameStream(gameID: String, allowFinalHandoff: Bool = false) {
     gameStreamTask?.cancel()
     gameStreamRunID = UUID()
     let runID = gameStreamRunID
@@ -1075,23 +1079,29 @@ final class LichessClientModel {
         }
       }
 
-      await self.runGameStream(gameID: gameID, runID: runID)
+      await self.runGameStream(gameID: gameID, runID: runID, allowFinalHandoff: allowFinalHandoff)
     }
   }
 
-  private func runGameStream(gameID: String, runID: UUID) async {
+  private func runGameStream(gameID: String, runID: UUID, allowFinalHandoff: Bool) async {
+    var firstAttempt = true
     var backoff = ReconnectBackoff()
     var reconnectEventRecorded = false
 
     while gameStreamRunID == runID,
           isInGame,
           activeGame.id == gameID,
-          activeGame.status == "started",
           !Task.isCancelled {
+      // A finish can land after Refresh cancels the old reader but before this
+      // one starts. Only an explicit handoff gets one read for the exact result.
+      let finalOnly = allowFinalHandoff && firstAttempt && activeGame.status == "finished"
+      guard activeGame.status == "started" || finalOnly else { return }
+      firstAttempt = false
       var disconnectDetail = "The game stream ended."
 
       do {
         let (bytes, response) = try await self.urlSession.bytes(for: api.gameStreamRequest(gameId: gameID))
+        defer { if finalOnly { bytes.task.cancel() } }
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse else {
           throw LichessAPIError.invalidResponse
@@ -1105,8 +1115,10 @@ final class LichessClientModel {
 
         for try await line in bytes.lines {
           try Task.checkCancellation()
+          if finalOnly, activeGame.status != "finished" { return }
           guard let data = line.data(using: .utf8), !line.isEmpty else { continue }
           handleGameStreamLine(data)
+          if finalOnly, activeGame.status != "finished" { return }
         }
       } catch is CancellationError {
         return
@@ -1114,7 +1126,7 @@ final class LichessClientModel {
         disconnectDetail = error.localizedDescription
       }
 
-      guard gameStreamRunID == runID,
+      guard !finalOnly, gameStreamRunID == runID,
             isInGame,
             activeGame.id == gameID,
             activeGame.status == "started",

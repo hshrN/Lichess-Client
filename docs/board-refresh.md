@@ -1,0 +1,7 @@
+# Refreshing the live board
+
+**Refresh** restarts the signed-in account stream. If a game is open and its status is `started`, it also replaces that game's board stream. The displayed position and pending move stay in place. A fresh server snapshot still goes through normal board reconciliation; Refresh itself neither sends a move nor counts as a new game.
+
+The account can report that a game finished before the board supplies the reason, such as resignation. If that generic finish arrives **before Refresh**, the existing board stream stays open for the final update. If it arrives **after Refresh stops the old stream but before the replacement starts**, the replacement gets one connection attempt for that same game. It closes on the exact result and does not retry a failed attempt. Switching games or signing out invalidates that reader. An ordinary disconnect during active play still follows the existing reconnect backoff.
+
+**Offline verification (2026-12-10).** Seven board-refresh tests use intercepted requests and synthetic credentials. The original version failed to open a second board stream; a restart without the finish guard lost the final result in the handoff test. The corrected model passed all 35 focused XCTest cases on three consecutive macOS host runs, including move acknowledgement, game-finish reconciliation, and sign-out. Outbound IP was blocked; OAuth, Keychain and audio were replaced by local stand-ins. No iOS simulator, device or live game was tested. For the native test procedure, see [Offline iOS tests](ios-xctest.md).
