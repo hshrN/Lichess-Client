@@ -45,7 +45,7 @@ The app now has a mixed state:
 - Public seek now force-refreshes the event stream before posting the seek, so `gameStart` events are less likely to be missed
 - Public seek omits `color` when the selected color is random, matching Lichess guidance to leave it empty
 - Short-lived Board API requests use a FIFO single-flight client with a full 60-second 429 cooldown and one retry.
-- Event and game streams reconnect with deterministic backoff; a reconnected game stream resyncs from the server's replayed `gameFull` event.
+- Event and game streams reconnect with deterministic backoff; a reconnected game stream resyncs from the server's replayed `gameFull` event. A replayed account `gameStart` for the displayed game does not reset it. After `gameFinish`, delayed in-play snapshots cannot reopen it; a terminal board snapshot still supplies the final position and specific outcome.
 - Bot Match Test and Rules Lab are hidden behind the opt-in internal developer-tools flag.
 - Outgoing direct challenges can be canceled and expire automatically after 60 seconds.
 
@@ -179,7 +179,7 @@ The reusable board rendering layer is split into:
 
 The full standalone `ChessGame` / Maia engine model from the source snippet was not ported. This app keeps Lichess networking and game state in `LichessClientModel`, then adapts that state into `ChessBoardState`.
 
-Required bundled resources are documented in `App/Resources/README.md`. The board falls back to Unicode chess symbols if image assets are missing, but production builds should include the PNG piece themes and MP3 sound files listed there.
+Bundled piece assets and optional custom sounds are documented in `App/Resources/README.md`. The board falls back to Unicode chess symbols if image assets are missing, and iOS uses system sounds when custom MP3s are absent.
 
 ## Architecture
 

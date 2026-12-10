@@ -25,7 +25,6 @@ struct ChessBoardView: View {
     .aspectRatio(1, contentMode: .fit)
     .clipShape(.rect(cornerRadius: 8))
     .opacity(isInteractionEnabled ? 1 : 0.72)
-    .allowsHitTesting(isInteractionEnabled)
     .overlay {
       ZStack {
         RoundedRectangle(cornerRadius: 8)
@@ -39,6 +38,7 @@ struct ChessBoardView: View {
             .background(Color(.systemBackground).opacity(0.92), in: .capsule)
         }
       }
+      .allowsHitTesting(false)
     }
     .shadow(color: .black.opacity(0.18), radius: 20, y: 8)
     .animation(.snappy(duration: 0.24), value: state.lastMove)
@@ -95,7 +95,10 @@ struct ChessBoardView: View {
     .frame(width: length, height: length)
     .buttonStyle(.plain)
     .sensoryFeedback(.selection, trigger: state.selectedSquare == square)
-    .accessibilityLabel(accessibilityLabel(square: square, piece: piece, isTarget: isTarget))
+    .disabled(!isInteractionEnabled)
+    .accessibilityLabel(BoardSquareSpeech.label(for: square, piece: piece))
+    .accessibilityValue(BoardSquareSpeech.value(for: square, state: state))
+    .accessibilityAddTraits(isSelected ? .isSelected : [])
   }
 
   @ViewBuilder
@@ -173,6 +176,7 @@ struct ChessBoardView: View {
           .frame(width: gutterLength, height: squareLength)
       }
     }
+    .accessibilityHidden(true)
   }
 
   private func fileLabels(squareLength: CGFloat, gutterLength: CGFloat) -> some View {
@@ -184,6 +188,7 @@ struct ChessBoardView: View {
           .frame(width: squareLength, height: gutterLength)
       }
     }
+    .accessibilityHidden(true)
   }
 
   private var coordinateFont: Font {
@@ -205,16 +210,6 @@ struct ChessBoardView: View {
 
   private var displayRanks: [Int] {
     state.isFlipped ? Array(1...8) : Array((1...8).reversed())
-  }
-
-  private func accessibilityLabel(square: Square, piece: Piece?, isTarget: Bool) -> String {
-    if let piece {
-      return "\(piece.color.description) \(piece.kind.description), \(square.notation)"
-    }
-    if isTarget {
-      return "Legal move, \(square.notation)"
-    }
-    return square.notation
   }
 
   private func fallbackSymbol(for piece: Piece) -> String {

@@ -60,8 +60,8 @@ final class LichessClientModel {
   private var gameStreamRunID = UUID()
   private let apiClient = LichessAPIClient()
 
-  init() {
-    if let session = LichessAuthStore.loadSession() {
+  init(restoreSession: Bool = true) {
+    if restoreSession, let session = LichessAuthStore.loadSession() {
       accessToken = session.accessToken
       accountUsername = session.username
       streamState = .connected
@@ -744,11 +744,14 @@ final class LichessClientModel {
     }
   }
 
-  private func handleEventStreamLine(_ data: Data) {
+  func handleEventStreamLine(_ data: Data) {
     guard let envelope = try? JSONDecoder().decode(EventEnvelope.self, from: data) else { return }
     switch envelope.type {
     case "gameStart":
       guard let event = try? JSONDecoder().decode(GameStartEvent.self, from: data) else { return }
+      // The account stream can replay a start after reconnect. This game already
+      // owns a board stream (or has finished); do not reset its known state.
+      guard !isInGame || activeGame.id != event.game.gameId else { return }
       isSearching = false
       if let pendingDirectChallengeID {
         updateChallengeStatus(id: pendingDirectChallengeID, status: .accepted)
@@ -824,8 +827,9 @@ final class LichessClientModel {
       )
     case "gameFinish":
       guard let event = try? JSONDecoder().decode(GameFinishEvent.self, from: data) else { return }
-      if activeGame.id == event.game.gameId {
+      if isInGame, activeGame.id == event.game.gameId, Self.isPlayingStatus(activeGame.status) {
         activeGame.status = "finished"
+        pendingPromotion = nil
       }
       events.insert(
         LichessEvent(title: "Game finished", detail: event.game.gameId, systemImage: "flag.checkered"),
@@ -1071,21 +1075,35 @@ final class LichessClientModel {
     }
   }
 
-  private func handleGameStreamLine(_ data: Data) {
+  // The two streams are independently ordered. An account finish is final but
+  // generic; a terminal board snapshot is authoritative for the exact result.
+  private static func isPlayingStatus(_ status: String) -> Bool {
+    status == "created" || status == "started"
+  }
+
+  private func canApplyBoardStatus(_ incoming: String) -> Bool {
+    Self.isPlayingStatus(activeGame.status) || !Self.isPlayingStatus(incoming)
+  }
+
+  func handleGameStreamLine(_ data: Data) {
     guard let envelope = try? JSONDecoder().decode(EventEnvelope.self, from: data) else { return }
 
     switch envelope.type {
     case "gameFull":
-      guard let event = try? JSONDecoder().decode(GameFullEvent.self, from: data) else { return }
+      guard let event = try? JSONDecoder().decode(GameFullEvent.self, from: data),
+            event.id == activeGame.id else { return }
+      let acceptsStatus = canApplyBoardStatus(event.state.status)
+      // Finish can beat even the first snapshot. Keep that first FEN so a
+      // later terminal move list can still be replayed on a custom board.
+      guard acceptsStatus || (!hasLoadedGameState && activeGame.status == "finished") else { return }
       let myColor = activeGame.myColor.lowercased() == "white" ? "white" : "black"
       let meIsWhite = myColor == "white"
       let opponentPlayer = meIsWhite ? event.black : event.white
 
-      activeGame.id = event.id
       activeGame.opponent = opponentPlayer.name
       activeGame.opponentRating = opponentPlayer.rating ?? activeGame.opponentRating
       activeGame.speed = gameSpeedLabel(speed: event.speed, clock: event.clock, daysPerTurn: event.daysPerTurn)
-      activeGame.status = event.state.status
+      if acceptsStatus { activeGame.status = event.state.status }
       activeInitialFEN = event.initialFen
       updateBoardState(initialFEN: event.initialFen, movesString: event.state.moves)
       updateClockState(
@@ -1099,7 +1117,8 @@ final class LichessClientModel {
         at: 0
       )
     case "gameState":
-      guard let event = try? JSONDecoder().decode(GameStateEvent.self, from: data) else { return }
+      guard let event = try? JSONDecoder().decode(GameStateEvent.self, from: data),
+            canApplyBoardStatus(event.status) else { return }
       let meIsWhite = activeGame.myColor.lowercased() == "white"
       let previousStatus = activeGame.status
       activeGame.status = event.status

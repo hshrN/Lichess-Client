@@ -58,14 +58,16 @@ Last updated: 2026-05-28
   - https://github.com/maurimo/chess-art/blob/main/LICENSE
   - https://raw.githubusercontent.com/lichess-org/lila/master/COPYING.md
 
-## Sound Effects
+## Optional sound effects
+
+These references identify the intended sources; the three MP3s are not included in this checkout. iOS uses system sounds when the clips are unavailable.
 
 ### Move
 
 - Name: Piece Placement
 - Source page: https://soundspool.com/sounds/piece-placement
 - Upstream source: https://freesound.org/people/el_boss/sounds/546119/
-- Bundled file: `App/Resources/Sounds/move.mp3`
+- Intended destination: `App/Resources/Sounds/move.mp3`
 - License: CC0 / Public Domain
 
 ### Capture
@@ -73,7 +75,7 @@ Last updated: 2026-05-28
 - Name: Piece Capture
 - Source page: https://soundspool.com/sounds/piece-capture
 - Upstream source: https://freesound.org/people/el_boss/sounds/546120/
-- Bundled file: `App/Resources/Sounds/capture.mp3`
+- Intended destination: `App/Resources/Sounds/capture.mp3`
 - License: CC0 / Public Domain
 
 ### Check
@@ -81,7 +83,7 @@ Last updated: 2026-05-28
 - Name: Board Start
 - Source page: https://soundspool.com/sounds/board-start
 - Upstream source: https://freesound.org/people/el_boss/sounds/546121/
-- Bundled file: `App/Resources/Sounds/check.mp3`
+- Intended destination: `App/Resources/Sounds/check.mp3`
 - License: CC0 / Public Domain
 
 ## Notes
