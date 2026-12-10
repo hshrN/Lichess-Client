@@ -9,6 +9,15 @@ final class LichessClientModel {
     case bot
   }
 
+  /// One move request awaiting its HTTP response.
+  private struct MoveSubmission {
+    let id = UUID()
+    /// Move count when the request was made.
+    let ply: Int
+    /// The board stream has already moved past `ply`.
+    var isSuperseded = false
+  }
+
   struct PendingPromotion {
     var start: Square
     var end: Square
@@ -50,7 +59,9 @@ final class LichessClientModel {
   var canClaimDraw = false
   var pendingPromotion: PendingPromotion?
   private var activeInitialFEN: String?
-  private var pendingSubmittedMove: String?
+  private var moveSubmission: MoveSubmission?
+  /// A move applied from its HTTP response that the board stream has not echoed yet.
+  private var unechoedMove: (uci: String, ply: Int)?
   private var eventStreamTask: Task<Void, Never>?
   private var seekTask: Task<Void, Never>?
   private var gameStreamTask: Task<Void, Never>?
@@ -58,9 +69,19 @@ final class LichessClientModel {
   private var directChallengeTimeoutTask: Task<Void, Never>?
   private var eventStreamRunID = UUID()
   private var gameStreamRunID = UUID()
-  private let apiClient = LichessAPIClient()
+  private let urlSession: URLSession
+  private let apiClient: LichessAPIClient
+  private let playMoveSound: @MainActor (Move) -> Void
 
-  init(restoreSession: Bool = true) {
+  // `session` and `playMoveSound` are replaceable so tests can run offline.
+  init(
+    restoreSession: Bool = true,
+    session: URLSession = .shared,
+    playMoveSound: @escaping @MainActor (Move) -> Void = { ChessSoundPlayer.shared.play(for: $0) }
+  ) {
+    self.urlSession = session
+    self.apiClient = LichessAPIClient(session: session)
+    self.playMoveSound = playMoveSound
     if restoreSession, let session = LichessAuthStore.loadSession() {
       accessToken = session.accessToken
       accountUsername = session.username
@@ -229,7 +250,7 @@ final class LichessClientModel {
     seekTask = Task { [weak self] in
       guard let self else { return }
       do {
-        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        let (bytes, response) = try await self.urlSession.bytes(for: request)
         guard let http = response as? HTTPURLResponse else { return }
         if !(200..<300).contains(http.statusCode) {
           await self.handleSeekFailure(message: "Seek failed with status \(http.statusCode).")
@@ -405,7 +426,7 @@ final class LichessClientModel {
     opponentPresenceMessage = nil
     canClaimVictory = false
     canClaimDraw = false
-    pendingSubmittedMove = nil
+    abandonMoveSubmission()
     isBoardFlipped = false
     pendingPromotion = nil
   }
@@ -542,6 +563,10 @@ final class LichessClientModel {
 
     pendingPromotion = nil
     isSubmittingMove = true
+    // Capture the game now: it can change before the task starts or finishes.
+    let request = api.moveRequest(gameId: activeGame.id, move: move)
+    let submission = MoveSubmission(ply: activeGame.moves.count)
+    moveSubmission = submission
     events.insert(
       LichessEvent(title: "Sending move", detail: move, systemImage: "arrow.up.right.square"),
       at: 0
@@ -550,18 +575,24 @@ final class LichessClientModel {
     Task { [weak self] in
       guard let self else { return }
       do {
-        _ = try await self.apiClient.data(for: self.api.moveRequest(gameId: self.activeGame.id, move: move))
-        await MainActor.run {
+        _ = try await self.apiClient.data(for: request)
+        guard let current = self.moveSubmission, current.id == submission.id else { return }
+        if !current.isSuperseded {
           self.applyConfirmedLocalMove(move)
-          self.isSubmittingMove = false
         }
       } catch {
-        await self.recordEvent(title: "Move failed", detail: error.localizedDescription, icon: "exclamationmark.triangle")
-        await MainActor.run {
-          self.isSubmittingMove = false
-        }
+        self.recordEvent(title: "Move failed", detail: error.localizedDescription, icon: "exclamationmark.triangle")
+        guard self.moveSubmission?.id == submission.id else { return }
       }
+      self.moveSubmission = nil
+      self.isSubmittingMove = false
     }
+  }
+
+  private func abandonMoveSubmission() {
+    moveSubmission = nil
+    unechoedMove = nil
+    isSubmittingMove = false
   }
 
   func selectBoardSquare(_ square: Square) {
@@ -701,7 +732,7 @@ final class LichessClientModel {
       var disconnectDetail = "The event stream ended."
 
       do {
-        let (bytes, response) = try await URLSession.shared.bytes(for: api.eventStreamRequest())
+        let (bytes, response) = try await self.urlSession.bytes(for: api.eventStreamRequest())
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse else {
           throw LichessAPIError.invalidResponse
@@ -784,6 +815,7 @@ final class LichessClientModel {
       canClaimVictory = false
       canClaimDraw = false
       pendingPromotion = nil
+      abandonMoveSubmission()
       startGameStream(gameID: event.game.gameId)
       events.insert(
         LichessEvent(title: "Game started", detail: "\((event.game.opponent.username ?? event.game.opponent.id) ?? "Opponent") • \(event.game.speed.capitalized)", systemImage: "play.circle"),
@@ -1029,7 +1061,7 @@ final class LichessClientModel {
       var disconnectDetail = "The game stream ended."
 
       do {
-        let (bytes, response) = try await URLSession.shared.bytes(for: api.gameStreamRequest(gameId: gameID))
+        let (bytes, response) = try await self.urlSession.bytes(for: api.gameStreamRequest(gameId: gameID))
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse else {
           throw LichessAPIError.invalidResponse
@@ -1172,15 +1204,24 @@ final class LichessClientModel {
     activeGame.lastMove = result.lastMove
     activeGame.isMyTurn = board.position.sideToMove == (activeGame.myColor.lowercased() == "white" ? .white : .black)
     pendingPromotion = nil
-    if pendingSubmittedMove == result.lastMove {
-      pendingSubmittedMove = nil
+
+    if let ply = moveSubmission?.ply, result.moves.count > ply {
+      moveSubmission?.isSuperseded = true
+    }
+
+    // The move already sounded when its HTTP response applied it, even if an
+    // older snapshot rewound the board before this echo.
+    var isOwnEcho = false
+    if let unechoedMove, result.moves.count >= unechoedMove.ply {
+      isOwnEcho = result.moves.count == unechoedMove.ply && result.lastMove == unechoedMove.uci
+      self.unechoedMove = nil
     }
 
     if hasLoadedGameState,
        result.moves.count > previousMoveCount,
        let lastAppliedMove = result.lastAppliedMove,
-       pendingSubmittedMove != result.lastMove {
-      ChessSoundPlayer.shared.play(for: lastAppliedMove)
+       !isOwnEcho {
+      playMoveSound(lastAppliedMove)
     }
   }
 
@@ -1217,15 +1258,16 @@ final class LichessClientModel {
     }
 
     var confirmedBoard = board
-    guard LichessBoardPositionBuilder.apply(uciMove: move, to: &confirmedBoard) != nil else {
+    guard let appliedMove = LichessBoardPositionBuilder.apply(uciMove: move, to: &confirmedBoard) else {
       return
     }
 
-    pendingSubmittedMove = move
     board = confirmedBoard
     activeGame.moves.append(move)
+    unechoedMove = (move, activeGame.moves.count)
     activeGame.lastMove = move
     activeGame.isMyTurn = board.position.sideToMove == (activeGame.myColor.lowercased() == "white" ? .white : .black)
+    playMoveSound(appliedMove)
   }
 
   private func chessSquare(_ square: BoardSquare) -> Square {
