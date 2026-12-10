@@ -319,6 +319,68 @@ final class MoveAcknowledgementTests: XCTestCase {
     XCTAssertFalse(hasMoveFailure)
   }
 
+  func testSecond429KeepsUnrelatedRequestsQueuedAfterMoveHasFailed() async throws {
+    let firstDelay = expectation(description: "first 60-second cooldown")
+    let secondDelay = expectation(description: "distinct second 60-second cooldown")
+    let waitingQueued = expectation(description: "unrelated request behind the original move")
+    let laterQueued = expectation(description: "another request during the second cooldown")
+    let firstGate = HeldCooldown(firstDelay)
+    let secondGate = HeldCooldown(secondDelay)
+    let clock = CooldownScript([firstGate, secondGate])
+    defer { Task { await firstGate.open(); await secondGate.open() } }
+    let api = LichessAPIClient(session: session, didSchedule: { request, sentImmediately in
+      switch request.url?.path {
+      case "/offline/waiting":
+        XCTAssertFalse(sentImmediately)
+        waitingQueued.fulfill()
+      case "/offline/later":
+        XCTAssertFalse(sentImmediately)
+        laterQueued.fulfill()
+      default: break
+      }
+    }, sleeper: { await clock.wait($0) })
+    try installModel(apiClient: api)
+
+    let move = try await submit("e2", "e4")
+    let path = "/api/board/game/oldGame/move/e2e4"
+    let waiting = probe("waiting", api: api)
+    await fulfillment(of: [waitingQueued], timeout: 5)
+    move.stub.respond(status: 429)
+    await fulfillment(of: [firstDelay], timeout: 5)
+    XCTAssertEqual(MoveStubURLProtocol.paths, [path])
+
+    await firstGate.open()
+    let retry = try await wireRequest(2)
+    XCTAssertEqual(retry.request.url?.path, path)
+    retry.respond(status: 429)
+    await fulfillment(of: [secondDelay], timeout: 5)
+    await waitForResponse(move.response)
+    XCTAssertEqual(model.events.filter { $0.title == "Move failed" }.map(\.detail),
+                   [LichessAPIError.rateLimited.localizedDescription])
+    XCTAssertFalse(model.isSubmittingMove)
+    XCTAssertEqual(model.activeGame.moves, [])
+    XCTAssertEqual(sounds, [])
+
+    let later = probe("later", api: api)
+    await fulfillment(of: [laterQueued], timeout: 5)
+    // A prematurely resumed request might not have reached URLProtocol yet.
+    // Both probes remain unanswered, so allTasks also sees any early handoff.
+    let outstanding = await session.allTasks
+    XCTAssertFalse(outstanding.contains { $0.originalRequest?.url?.path.hasPrefix("/offline/") == true })
+    XCTAssertEqual(MoveStubURLProtocol.paths, [path, path])
+
+    await secondGate.open()
+    let next = try await wireRequest(3)
+    XCTAssertEqual(next.request.url?.path, "/offline/waiting")
+    next.respond(status: 200)
+    await waitForResponse(waiting)
+    let last = try await wireRequest(4)
+    XCTAssertEqual(last.request.url?.path, "/offline/later")
+    last.respond(status: 200)
+    await waitForResponse(later)
+    XCTAssertEqual(MoveStubURLProtocol.paths, [path, path, "/offline/waiting", "/offline/later"])
+  }
+
   func test429FromAlreadySentAbandonedMoveStillThrottlesNextCaller() async throws {
     let entered = expectation(description: "drained 429 was honored")
     let nextQueued = expectation(description: "next request stayed in the FIFO")
@@ -449,6 +511,19 @@ private actor HeldCooldown {
     isOpen = true
     continuation?.resume()
     continuation = nil
+  }
+}
+
+/// Each 429 gets its own gate; opening the first cannot release the second.
+private actor CooldownScript {
+  private var remaining: [HeldCooldown]
+
+  init(_ gates: [HeldCooldown]) { remaining = gates }
+
+  func wait(_ seconds: TimeInterval) async {
+    guard !remaining.isEmpty else { XCTFail("Unexpected additional cooldown"); return }
+    let gate = remaining.removeFirst()
+    await gate.wait(seconds)
   }
 }
 

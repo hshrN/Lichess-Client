@@ -42,7 +42,14 @@ Run **MoveAcknowledgementTests** in the iOS target **Lichess Board Tests** (see 
 | Two-ply rewind while a different request holds the FIFO | Old move is removed; unrelated next request still runs |
 | Switch game during a move's 429 cooldown | No retry; unrelated request waits for the original cooldown |
 | Clock-only snapshot during a move's 429 cooldown | Fresh move retries once and applies once |
+| Original move and its only retry both return 429 | Move fails once. A request already queued and one added during the second cooldown stay out of URLSession until that separate 60-second wait ends, then run in order; no third move POST. |
 | Abandoned transfer later returns 429 | No stale retry; unrelated request still waits |
 | Leave game or receive game finish before the response | No late board change |
 
 These replays do not verify audible playback, haptics, real network timing, or device behaviour.
+
+### Deferred: sign-out while revocation and a move are pending
+
+This scenario is **not run** by the offline suite. Passing `restoreSession: false` prevents a credential read, not deletion: `signOut()` always calls the static Keychain-backed `LichessAuthStore.clearSession()`. With a nonempty token, `LichessOAuth.revoke` uses `URLSession.shared` instead of the injected session. An empty token skips revocation entirely. The leave-board test is not a substitute.
+
+To verify it safely, the model needs an in-memory credential store and an injectable revoker. With those seams, hold the move response and the fake revocation independently; assert that local sign-out and move invalidation finish before revocation is released, then deliver the old response and verify it cannot change the board or log a move failure. No real token, Keychain or OAuth request should be involved.
