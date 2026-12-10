@@ -9,14 +9,20 @@ The request belongs to one game, one submission, and the exact board the player 
 - **HTTP first, position unchanged:** Apply the move and play its sound. Its exact stream echo is silent. An identical clock-only snapshot does not invalidate the request.
 - **Echo first:** The stream applies and sounds the move. The HTTP response cannot apply it again or report it as failed, even if a takeback removes the move before the response arrives.
 - **Takeback or rewrite before the echo:** Keep the server's board. The old response cannot apply a move to that board, even if the move is legal there. Returning to the original move list does not revive the request.
-- **Game ends, player leaves, or another game opens:** The old response cannot change the board or log a move failure. It cannot unlock a newer submission. A request already made still targets its original game; it is not cancelled.
+- **Game ends, the player leaves or signs out, or another game opens:** Abandon the old submission. It cannot send from the queue, retry, update the board, log a move failure or unlock a newer submission.
 - **Rejection on the unchanged board:** Log **Move failed**, leave the board silent and unchanged, and allow a retry.
 
-Input stays disabled for the current submission until its HTTP response arrives. An echo containing an opponent's reply sounds the latest move. If an older snapshot arrives after a successful response but before the matching echo, the older board is still displayed temporarily; the echo restores the move without a second sound. A different history that ends in the same move at the same ply is not that echo.
+Input stays disabled while a submission belongs to the displayed board. An authoritative change releases it; a new move still has to be legal and on the player's turn. An echo containing an opponent's reply sounds the latest move. If an older snapshot arrives after a successful response but before the matching echo, the older board is still displayed temporarily; the echo restores the move without a second sound. A different history that ends in the same move at the same ply is not that echo.
+
+## Queue, retries and the send boundary
+
+Every short API request shares one FIFO. Immediately before each attempt, including a retry, the client checks the move's cancellation flag under the same lock used to hand the suspended URLSession task to the transport. A takeback, a new game, a terminal status, leaving the board or starting sign-out invalidates that flag. An unchanged position does not.
+
+Before handoff the app can prevent the POST. **After handoff it cannot recall it**: the transfer may already have reached Lichess, so the FIFO waits for its response or timeout and any 429 still counts. A stale response never changes the board. A 429 puts the whole FIFO on a 60-second cooldown independent of that move's lifetime. A still-current request gets at most one retry. Dropping the move, or getting a second 429, does not let another request skip the cooldown.
 
 ## Offline replay
 
-Run **MoveAcknowledgementTests** in the iOS target **Lichess Board Tests** (see [ios-xctest.md](ios-xctest.md)). The tests select squares through the live board's model entry point and deliver game snapshots and HTTP responses independently. A local URLProtocol captures requests, the sound callback records moves, and the assertions wait for the model's actual response task, including when a reply should have no effect. No real game or sign-in is required.
+Run **MoveAcknowledgementTests** in the iOS target **Lichess Board Tests** (see [ios-xctest.md](ios-xctest.md)). The tests select squares through the live board's model entry point and deliver game snapshots and HTTP responses independently. A local URLProtocol captures requests, the sound callback records moves and assertions wait for the model's actual response task. Queue fixtures hold another transfer or manually release the simulated 60-second cooldown. They check the order and number of requests handed off, not just the final board. No real game or sign-in is required.
 
 | Replay | Expected outcome |
 | --- | --- |
@@ -31,7 +37,12 @@ Run **MoveAcknowledgementTests** in the iOS target **Lichess Board Tests** (see 
 | Repeated identical position while waiting | Current response can still apply |
 | Echo, takeback, or game switch followed by old HTTP failure | No misleading failure in the event feed |
 | Genuine rejection on unchanged board | No sound; retry works |
-| New game before request starts or finishes | Request addresses old game; new submission remains independent |
+| New game before the move task starts | Only the new game's move reaches the transport |
+| New game after the move is handed off | Old transfer may finish; new board and submission remain independent |
+| Two-ply rewind while a different request holds the FIFO | Old move is removed; unrelated next request still runs |
+| Switch game during a move's 429 cooldown | No retry; unrelated request waits for the original cooldown |
+| Clock-only snapshot during a move's 429 cooldown | Fresh move retries once and applies once |
+| Abandoned transfer later returns 429 | No stale retry; unrelated request still waits |
 | Leave game or receive game finish before the response | No late board change |
 
 These replays do not verify audible playback, haptics, real network timing, or device behaviour.

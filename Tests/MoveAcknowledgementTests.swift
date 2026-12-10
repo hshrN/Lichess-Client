@@ -18,7 +18,11 @@ final class MoveAcknowledgementTests: XCTestCase {
     configuration.protocolClasses = [MoveStubURLProtocol.self]
     session = URLSession(configuration: configuration)
     sounds = []
-    model = LichessClientModel(restoreSession: false, session: session) { [unowned self] move in
+    try installModel()
+  }
+
+  private func installModel(apiClient: LichessAPIClient? = nil) throws {
+    model = LichessClientModel(restoreSession: false, session: session, apiClient: apiClient) { [unowned self] move in
       sounds.append("\(move.start.notation)\(move.end.notation)")
     }
     model.isInGame = true
@@ -218,13 +222,128 @@ final class MoveAcknowledgementTests: XCTestCase {
     await acknowledge(try await heldMove(2, response: XCTUnwrap(model.pendingMoveResponse)))
   }
 
-  func testGameSwitchBeforeRequestStartsStillPostsToOriginalGame() async throws {
+  func testGameSwitchBeforeRequestStartsNeverSendsOldMove() async throws {
     playMove("e2", "e4")
-    let response = try XCTUnwrap(model.pendingMoveResponse)
+    let oldResponse = try XCTUnwrap(model.pendingMoveResponse)
     try switchGame()
-    let oldRequest = try await heldMove(1, response: response)
-    XCTAssertEqual(oldRequest.stub.request.url?.path, "/api/board/game/oldGame/move/e2e4")
-    await acknowledge(oldRequest)
+    await waitForResponse(oldResponse)
+
+    let newRequest = try await submit("d2", "d4")
+    XCTAssertEqual(newRequest.stub.request.url?.path, "/api/board/game/newGame/move/d2d4")
+    await acknowledge(newRequest)
+    XCTAssertEqual(MoveStubURLProtocol.paths, ["/api/board/game/newGame/move/d2d4"])
+  }
+
+  func testTwoPlyTakebackRemovesMoveQueuedBehindAnotherRequest() async throws {
+    let queued = expectation(description: "move is waiting behind blocker")
+    let api = LichessAPIClient(session: session, didSchedule: { request, sentImmediately in
+      if request.url?.path.contains("/move/") == true {
+        XCTAssertFalse(sentImmediately)
+        queued.fulfill()
+      }
+    })
+    try installModel(apiClient: api)
+    let blocker = probe("blocker", api: api)
+    let first = try await wireRequest(1)
+    model.handleGameStreamLine(try state("g1f3 g8f6"))
+    sounds.removeAll()
+    playMove("e2", "e4")
+    let oldResponse = try XCTUnwrap(model.pendingMoveResponse)
+    await fulfillment(of: [queued], timeout: 5)
+
+    model.handleGameStreamLine(try state(""))
+    XCTAssertTrue(model.board.legalMoves(forPieceAt: Square("e2")).contains(Square("e4")))
+    await waitForResponse(oldResponse) // Cancellation completes with the blocker still held.
+
+    let next = probe("next", api: api)
+    first.respond(status: 200)
+    let second = try await wireRequest(2)
+    XCTAssertEqual(second.request.url?.path, "/offline/next")
+    second.respond(status: 200)
+    await waitForResponse(blocker)
+    await waitForResponse(next)
+    XCTAssertEqual(MoveStubURLProtocol.paths, ["/offline/blocker", "/offline/next"])
+    XCTAssertEqual(model.activeGame.moves, [])
+    XCTAssertEqual(sounds, [])
+    XCTAssertFalse(hasMoveFailure)
+  }
+
+  func testGameSwitchDuring429DropsRetryWithoutLiftingSharedCooldown() async throws {
+    let entered = expectation(description: "server imposed cooldown")
+    let nextQueued = expectation(description: "unrelated request was not handed off")
+    let gate = HeldCooldown(entered)
+    let api = LichessAPIClient(session: session, didSchedule: { request, sentImmediately in
+      if request.url?.path == "/offline/next" {
+        XCTAssertFalse(sentImmediately)
+        nextQueued.fulfill()
+      }
+    }, sleeper: { await gate.wait($0) })
+    defer { Task { await gate.open() } }
+    try installModel(apiClient: api)
+    let old = try await submit("e2", "e4")
+    old.stub.respond(status: 429)
+    await fulfillment(of: [entered], timeout: 5)
+
+    try switchGame()
+    await waitForResponse(old.response)
+    let next = probe("next", api: api)
+    await fulfillment(of: [nextQueued], timeout: 5)
+    XCTAssertEqual(MoveStubURLProtocol.paths, ["/api/board/game/oldGame/move/e2e4"])
+
+    await gate.open()
+    let second = try await wireRequest(2)
+    XCTAssertEqual(second.request.url?.path, "/offline/next")
+    second.respond(status: 200)
+    await waitForResponse(next)
+    XCTAssertEqual(MoveStubURLProtocol.paths, ["/api/board/game/oldGame/move/e2e4", "/offline/next"])
+    XCTAssertEqual(model.activeGame.moves, [])
+    XCTAssertFalse(hasMoveFailure)
+  }
+
+  func testCurrentMoveStillRetriesAfter429AndAppliesOnce() async throws {
+    let entered = expectation(description: "current move is cooling down")
+    let gate = HeldCooldown(entered)
+    defer { Task { await gate.open() } }
+    try installModel(apiClient: LichessAPIClient(session: session, sleeper: { await gate.wait($0) }))
+    let current = try await submit("e2", "e4")
+    current.stub.respond(status: 429)
+    await fulfillment(of: [entered], timeout: 5)
+    model.handleGameStreamLine(try state("")) // Clock snapshot, not a change of position.
+    XCTAssertTrue(model.isSubmittingMove)
+    await gate.open()
+    let retry = try await heldMove(2, response: current.response)
+    XCTAssertEqual(retry.stub.request.url?.path, current.stub.request.url?.path)
+    await acknowledge(retry)
+    XCTAssertEqual(model.activeGame.moves, ["e2e4"])
+    XCTAssertEqual(sounds, ["e2e4"])
+    XCTAssertFalse(hasMoveFailure)
+  }
+
+  func test429FromAlreadySentAbandonedMoveStillThrottlesNextCaller() async throws {
+    let entered = expectation(description: "drained 429 was honored")
+    let nextQueued = expectation(description: "next request stayed in the FIFO")
+    let gate = HeldCooldown(entered)
+    defer { Task { await gate.open() } }
+    let api = LichessAPIClient(session: session, didSchedule: { request, sentImmediately in
+      if request.url?.path == "/offline/next" {
+        XCTAssertFalse(sentImmediately)
+        nextQueued.fulfill()
+      }
+    }, sleeper: { await gate.wait($0) })
+    try installModel(apiClient: api)
+    let old = try await submit("e2", "e4")
+    model.returnHome()
+    old.stub.respond(status: 429)
+    await fulfillment(of: [entered], timeout: 5)
+    await waitForResponse(old.response)
+    let next = probe("next", api: api)
+    await fulfillment(of: [nextQueued], timeout: 5)
+    await gate.open()
+    let second = try await wireRequest(2)
+    XCTAssertEqual(second.request.url?.path, "/offline/next")
+    second.respond(status: 200)
+    await waitForResponse(next)
+    XCTAssertEqual(MoveStubURLProtocol.paths, ["/api/board/game/oldGame/move/e2e4", "/offline/next"])
   }
 
   func testAcknowledgementAfterLeavingGameIsIgnored() async throws {
@@ -255,19 +374,35 @@ final class MoveAcknowledgementTests: XCTestCase {
   }
 
   private func heldMove(_ number: Int, response: Task<Void, Never>) async throws -> HeldMove {
-    let arrived = expectation(description: "move request \(number) arrived")
+    HeldMove(stub: try await wireRequest(number), response: response)
+  }
+
+  private func wireRequest(_ number: Int) async throws -> MoveStubURLProtocol {
+    let arrived = expectation(description: "short request \(number) reached URLProtocol")
     MoveStubURLProtocol.notifyOnRequest(number, expectation: arrived)
     await fulfillment(of: [arrived], timeout: 5)
-    return HeldMove(stub: try XCTUnwrap(MoveStubURLProtocol.moveRequest(number)), response: response)
+    return try XCTUnwrap(MoveStubURLProtocol.wireRequest(number))
+  }
+
+  private func probe(_ name: String, api: LichessAPIClient) -> Task<Void, Never> {
+    let request = URLRequest(url: URL(string: "https://example.test/offline/\(name)")!)
+    return Task {
+      do { _ = try await api.data(for: request) }
+      catch { XCTFail("Unrelated request failed: \(error)") }
+    }
   }
 
   private func acknowledge(_ request: HeldMove, status: Int = 200) async {
-    let processed = expectation(description: "model finished handling the move response")
+    request.stub.respond(status: status)
+    await waitForResponse(request.response)
+  }
+
+  private func waitForResponse(_ response: Task<Void, Never>) async {
+    let processed = expectation(description: "request owner finished")
     Task {
-      await request.response.value
+      await response.value
       processed.fulfill()
     }
-    request.stub.respond(status: status)
     await fulfillment(of: [processed], timeout: 5)
   }
 
@@ -294,13 +429,40 @@ final class MoveAcknowledgementTests: XCTestCase {
   }
 }
 
+/// A manually released clock, so no test sleeps through a real 60-second limit.
+private actor HeldCooldown {
+  private let entered: XCTestExpectation
+  private var continuation: CheckedContinuation<Void, Never>?
+  private var isOpen = false
+
+  init(_ entered: XCTestExpectation) { self.entered = entered }
+
+  func wait(_ seconds: TimeInterval) async {
+    XCTAssertEqual(seconds, 60)
+    await withCheckedContinuation { continuation in
+      if isOpen { continuation.resume() } else { self.continuation = continuation }
+      entered.fulfill()
+    }
+  }
+
+  func open() {
+    isOpen = true
+    continuation?.resume()
+    continuation = nil
+  }
+}
+
 /// Holds each request until the test responds, so no request leaves the process.
 private final class MoveStubURLProtocol: URLProtocol {
   private static let lock = NSLock()
   private static var held: [MoveStubURLProtocol] = []
   private static var arrivals: [Int: XCTestExpectation] = [:]
 
-  static func moveRequest(_ number: Int) -> MoveStubURLProtocol? {
+  static var paths: [String] {
+    lock.withLock { held.compactMap { $0.request.url?.path } }
+  }
+
+  static func wireRequest(_ number: Int) -> MoveStubURLProtocol? {
     lock.lock()
     defer { lock.unlock() }
     return held.indices.contains(number - 1) ? held[number - 1] : nil
@@ -331,7 +493,7 @@ private final class MoveStubURLProtocol: URLProtocol {
 
   override func startLoading() {
     // A game switch can also open a board stream; keep it local and pending.
-    guard request.url?.path.contains("/move/") == true else { return }
+    guard let path = request.url?.path, path.contains("/move/") || path.hasPrefix("/offline/") else { return }
     Self.lock.lock()
     Self.held.append(self)
     let arrived = Self.arrivals.removeValue(forKey: Self.held.count)
