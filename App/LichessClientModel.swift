@@ -9,6 +9,12 @@ final class LichessClientModel {
     case bot
   }
 
+  struct SessionDependencies {
+    let store: AuthTokenStoring
+    let revoke: @MainActor (String) async throws -> Void
+    static let live = Self(store: LichessAuthStore.store, revoke: LichessOAuth.revoke(token:))
+  }
+
   /// The FEN distinguishes custom boards; the history distinguishes transpositions.
   private struct MovePosition: Equatable {
     let moves: [String]
@@ -77,21 +83,23 @@ final class LichessClientModel {
   private var directChallengeTimeoutTask: Task<Void, Never>?
   private var eventStreamRunID = UUID()
   private var gameStreamRunID = UUID()
+  private let accountSession: SessionDependencies
   private let urlSession: URLSession
   private let apiClient: LichessAPIClient
   private let playMoveSound: @MainActor (Move) -> Void
 
-  // `session` and `playMoveSound` are replaceable so tests can run offline.
   init(
     restoreSession: Bool = true,
     session: URLSession = .shared,
     apiClient: LichessAPIClient? = nil,
+    accountSession: SessionDependencies = .live,
     playMoveSound: @escaping @MainActor (Move) -> Void = { ChessSoundPlayer.shared.play(for: $0) }
   ) {
+    self.accountSession = accountSession
     self.urlSession = session
     self.apiClient = apiClient ?? LichessAPIClient(session: session)
     self.playMoveSound = playMoveSound
-    if restoreSession, let session = LichessAuthStore.loadSession() {
+    if restoreSession, let session = accountSession.store.loadSession() {
       accessToken = session.accessToken
       accountUsername = session.username
       streamState = .connected
@@ -146,7 +154,7 @@ final class LichessClientModel {
       let session = try await LichessOAuth.signIn()
       accessToken = session.accessToken
       accountUsername = session.username
-      LichessAuthStore.saveSession(accessToken: session.accessToken, username: session.username)
+      accountSession.store.saveSession(accessToken: session.accessToken, username: session.username)
       streamState = .connected
       events.insert(
         LichessEvent(title: "Signed in", detail: session.username, systemImage: "person.crop.circle.badge.checkmark"),
@@ -175,7 +183,7 @@ final class LichessClientModel {
     authError = nil
     accessToken = ""
     accountUsername = ""
-    LichessAuthStore.clearSession()
+    accountSession.store.clearSession()
     seekTask?.cancel()
     seekTask = nil
     seekTimeoutTask?.cancel()
@@ -197,7 +205,7 @@ final class LichessClientModel {
 
     guard !token.isEmpty else { return }
     do {
-      try await LichessOAuth.revoke(token: token)
+      try await accountSession.revoke(token)
     } catch {
       // Do not overwrite a different account's state if sign-in finished meanwhile.
       if accessToken.isEmpty { authError = error.localizedDescription }

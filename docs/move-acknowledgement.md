@@ -22,7 +22,7 @@ Before handoff the app can prevent the POST. **After handoff it cannot recall it
 
 ## Offline replay
 
-Run **MoveAcknowledgementTests** in the iOS target **Lichess Board Tests** (see [ios-xctest.md](ios-xctest.md)). The tests select squares through the live board's model entry point and deliver game snapshots and HTTP responses independently. A local URLProtocol captures requests, the sound callback records moves and assertions wait for the model's actual response task. Queue fixtures hold another transfer or manually release the simulated 60-second cooldown. They check the order and number of requests handed off, not just the final board. No real game or sign-in is required.
+Run **MoveAcknowledgementTests** and **SignOutTransportIsolationTests** in the iOS target **Lichess Board Tests** (see [ios-xctest.md](ios-xctest.md)). The tests select squares through the live board's model entry point and deliver game snapshots and HTTP responses independently. A local URLProtocol captures requests, the sound callback records moves and assertions wait for the model's actual response task. Queue fixtures hold another transfer or manually release the simulated 60-second cooldown. They check the order and number of requests handed off, not just the final board. No real game or sign-in is required.
 
 | Replay | Expected outcome |
 | --- | --- |
@@ -45,11 +45,14 @@ Run **MoveAcknowledgementTests** in the iOS target **Lichess Board Tests** (see 
 | Original move and its only retry both return 429 | Move fails once. A request already queued and one added during the second cooldown stay out of URLSession until that separate 60-second wait ends, then run in order; no third move POST. |
 | Abandoned transfer later returns 429 | No stale retry; unrelated request still waits |
 | Leave game or receive game finish before the response | No late board change |
+| Sign out after handoff; old POST returns 200 or 400 while revocation is held | Local credentials and pending move are already cleared; no board change, sound or failure event |
 
 These replays do not verify audible playback, haptics, real network timing, or device behaviour.
 
-### Deferred: sign-out while revocation and a move are pending
+### Sign-out while a move is pending
 
-This scenario is **not run** by the offline suite. Passing `restoreSession: false` prevents a credential read, not deletion: `signOut()` always calls the static Keychain-backed `LichessAuthStore.clearSession()`. With a nonempty token, `LichessOAuth.revoke` uses `URLSession.shared` instead of the injected session. An empty token skips revocation entirely. The leave-board test is not a substitute.
+The sign-out fixture holds an actual move POST inside a local URL protocol and holds token revocation on a separate gate. It submits through the board model, signs out, then checks the account, credential store and pending move **before** allowing revocation to finish. It delivers the old HTTP result and waits for the move task to drain while the revoker is still suspended. A fake 200 and a fake 400 must both leave the board and event feed unchanged and play no sound.
 
-To verify it safely, the model needs an in-memory credential store and an injectable revoker. With those seams, hold the move response and the fake revocation independently; assert that local sign-out and move invalidation finish before revocation is released, then deliver the old response and verify it cannot change the board or log a move failure. No real token, Keychain or OAuth request should be involved.
+The fixture supplies its own in-memory credential store, synthetic token and revoker. The model's production defaults remain the same Keychain-backed store and OAuth revoker; `restoreSession: false` alone is not a substitute for replacing them. For a hosted iOS run, use the [fresh simulator runner](ios-xctest.md), not a simulator or device with an existing account.
+
+**Verification (2026-12-10):** The new fixture and all 23 move-acknowledgement tests passed in a temporary macOS XCTest host using this model and cached ChessKit 0.17.0. Outbound IP was blocked and the host's default Keychain, OAuth and audio implementations were replaced by traps. This was not an iOS simulator, hardware or live-service test.

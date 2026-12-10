@@ -144,7 +144,7 @@ struct KeychainAuthTokenStore: AuthTokenStoring {
 #endif
 
 enum LichessAuthStore {
-  private static let store: AuthTokenStoring = KeychainAuthTokenStore()
+  static let store: AuthTokenStoring = KeychainAuthTokenStore()
 
   static func loadSession() -> LichessAccountSession? {
     store.loadSession()
