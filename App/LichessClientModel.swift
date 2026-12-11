@@ -332,17 +332,20 @@ final class LichessClientModel {
 
     do {
       let data = try await apiClient.data(for: api.followingRequest())
+      let body = String(decoding: data, as: UTF8.self)
       var loadedPlayers: [LichessFollowedPlayer] = []
-      for line in String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline) {
+      for line in body.split(whereSeparator: \.isNewline) {
         let lineData = Data(line.utf8)
         if let player = try? LichessPlayerParser.parseFollowedPlayer(from: lineData) {
           loadedPlayers.append(player)
         }
       }
 
-      if !loadedPlayers.isEmpty {
-        following = loadedPlayers
+      // An empty snapshot is authoritative; a nonblank body of invalid records is not.
+      guard !loadedPlayers.isEmpty || body.allSatisfy(\.isWhitespace) else {
+        throw LichessAPIError.invalidResponse
       }
+      following = loadedPlayers
       events.insert(
         LichessEvent(title: "Following updated", detail: "\(following.count) players", systemImage: "person.2"),
         at: 0
@@ -382,17 +385,19 @@ final class LichessClientModel {
 
     do {
       let data = try await apiClient.data(for: api.onlineBotsRequest())
+      let body = String(decoding: data, as: UTF8.self)
       var loadedBots: [LichessBotPlayer] = []
-      for line in String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline) {
+      for line in body.split(whereSeparator: \.isNewline) {
         let lineData = Data(line.utf8)
         if let bot = try? LichessPlayerParser.parseBotPlayer(from: lineData) {
           loadedBots.append(bot)
         }
       }
 
-      if !loadedBots.isEmpty {
-        onlineBots = loadedBots
+      guard !loadedBots.isEmpty || body.allSatisfy(\.isWhitespace) else {
+        throw LichessAPIError.invalidResponse
       }
+      onlineBots = loadedBots
       events.insert(
         LichessEvent(title: "Online bots updated", detail: "\(onlineBots.count) bots", systemImage: "cpu"),
         at: 0
