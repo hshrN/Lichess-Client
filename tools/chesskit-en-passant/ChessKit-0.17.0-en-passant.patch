@@ -1,0 +1,10 @@
+diff --git a/Sources/ChessKit/Board.swift b/Sources/ChessKit/Board.swift
+--- a/Sources/ChessKit/Board.swift
++++ b/Sources/ChessKit/Board.swift
+@@ -123,3 +123,6 @@
+       position.remove(enPassant.pawn)
+       position.move(piece, to: end)
++      position.enPassant = nil
++      position.enPassantIsPossible = false
++      position.resetHalfmoveClock()
+       return process(move: Move(result: .capture(enPassant.pawn), piece: piece, start: start, end: end))

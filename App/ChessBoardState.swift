@@ -15,13 +15,13 @@ struct ChessBoardState {
   var isFlipped: Bool
 
   var orderedSquares: [Square] {
-    let ranks = isFlipped ? Array(1...8) : Array((1...8).reversed())
-    let files = isFlipped ? Array(1...8).reversed() : Array(1...8)
+    isFlipped ? Self.blackSquares : Self.whiteSquares
+  }
 
-    return ranks.flatMap { rank in
-      files.map { file in
-        Square("\(Square.File(file).rawValue)\(rank)")
-      }
+  private static let blackSquares = Array(whiteSquares.reversed())
+  private static let whiteSquares: [Square] = (1...8).reversed().flatMap { rank in
+    (1...8).map { file in
+      Square("\(Square.File(file).rawValue)\(rank)")
     }
   }
 
