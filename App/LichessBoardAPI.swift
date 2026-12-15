@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 struct LichessBoardAPI {
   var baseURL = URL(string: "https://lichess.org")!
