@@ -9,6 +9,25 @@ final class LichessClientModel {
     case bot
   }
 
+  struct SessionDependencies {
+    let store: AuthTokenStoring
+    let revoke: @MainActor (String) async throws -> Void
+    static let live = Self(store: LichessAuthStore.store, revoke: LichessOAuth.revoke(token:))
+  }
+
+  /// The FEN distinguishes custom boards; the history distinguishes transpositions.
+  private struct MovePosition: Equatable {
+    let moves: [String]
+    let fen: String
+  }
+
+  private struct MoveSubmission {
+    let id: UUID
+    let origin: MovePosition
+    let intent: LichessRequestIntent
+    let response: Task<Void, Never>
+  }
+
   struct PendingPromotion {
     var start: Square
     var end: Square
@@ -35,7 +54,8 @@ final class LichessClientModel {
   var selectedSquare: BoardSquare?
   var isBoardFlipped = false
   var board = Board()
-  var isSubmittingMove = false
+  var pendingMoveResponse: Task<Void, Never>? { moveSubmission?.response }
+  var isSubmittingMove: Bool { pendingMoveResponse != nil }
   var isSendingChat = false
   var isSubmittingGameAction = false
   var isSubmittingChallengeAction = false
@@ -50,7 +70,12 @@ final class LichessClientModel {
   var canClaimDraw = false
   var pendingPromotion: PendingPromotion?
   private var activeInitialFEN: String?
-  private var pendingSubmittedMove: String?
+  private var moveSubmission: MoveSubmission?
+  private var movePosition: MovePosition {
+    MovePosition(moves: activeGame.moves, fen: board.position.fen)
+  }
+  /// The exact history and board already sounded by an HTTP response.
+  private var unechoedPosition: MovePosition?
   private var eventStreamTask: Task<Void, Never>?
   private var seekTask: Task<Void, Never>?
   private var gameStreamTask: Task<Void, Never>?
@@ -58,10 +83,23 @@ final class LichessClientModel {
   private var directChallengeTimeoutTask: Task<Void, Never>?
   private var eventStreamRunID = UUID()
   private var gameStreamRunID = UUID()
-  private let apiClient = LichessAPIClient()
+  private let accountSession: SessionDependencies
+  private let urlSession: URLSession
+  private let apiClient: LichessAPIClient
+  private let playMoveSound: @MainActor (Move) -> Void
 
-  init() {
-    if let session = LichessAuthStore.loadSession() {
+  init(
+    restoreSession: Bool = true,
+    session: URLSession = .shared,
+    apiClient: LichessAPIClient? = nil,
+    accountSession: SessionDependencies = .live,
+    playMoveSound: @escaping @MainActor (Move) -> Void = { ChessSoundPlayer.shared.play(for: $0) }
+  ) {
+    self.accountSession = accountSession
+    self.urlSession = session
+    self.apiClient = apiClient ?? LichessAPIClient(session: session)
+    self.playMoveSound = playMoveSound
+    if restoreSession, let session = accountSession.store.loadSession() {
       accessToken = session.accessToken
       accountUsername = session.username
       streamState = .connected
@@ -116,7 +154,7 @@ final class LichessClientModel {
       let session = try await LichessOAuth.signIn()
       accessToken = session.accessToken
       accountUsername = session.username
-      LichessAuthStore.saveSession(accessToken: session.accessToken, username: session.username)
+      accountSession.store.saveSession(accessToken: session.accessToken, username: session.username)
       streamState = .connected
       events.insert(
         LichessEvent(title: "Signed in", detail: session.username, systemImage: "person.crop.circle.badge.checkmark"),
@@ -135,30 +173,21 @@ final class LichessClientModel {
   }
 
   func signOut() async {
-    authError = nil
     let token = accessToken
-
-    do {
-      if !token.isEmpty {
-        try await LichessOAuth.revoke(token: token)
-      }
-    } catch {
-      authError = error.localizedDescription
-    }
-
+    // Finish local teardown before revocation suspends. An account stream cannot
+    // reopen the board or admit another move with the departing credential.
+    returnHome()
+    eventStreamTask?.cancel()
+    eventStreamTask = nil
+    eventStreamRunID = UUID()
+    authError = nil
     accessToken = ""
     accountUsername = ""
-    LichessAuthStore.clearSession()
+    accountSession.store.clearSession()
     seekTask?.cancel()
     seekTask = nil
     seekTimeoutTask?.cancel()
     seekTimeoutTask = nil
-    eventStreamTask?.cancel()
-    eventStreamTask = nil
-    eventStreamRunID = UUID()
-    gameStreamTask?.cancel()
-    gameStreamTask = nil
-    gameStreamRunID = UUID()
     streamState = .disconnected
     isSearching = false
     isSendingDirectChallenge = false
@@ -170,9 +199,17 @@ final class LichessClientModel {
     pendingDirectChallengeKind = nil
     pendingDirectChallengeID = nil
     events.insert(
-      LichessEvent(title: "Signed out", detail: "Lichess authorization removed.", systemImage: "person.crop.circle.badge.xmark"),
+      LichessEvent(title: "Signed out", detail: "Local session cleared.", systemImage: "person.crop.circle.badge.xmark"),
       at: 0
     )
+
+    guard !token.isEmpty else { return }
+    do {
+      try await accountSession.revoke(token)
+    } catch {
+      // Do not overwrite a different account's state if sign-in finished meanwhile.
+      if accessToken.isEmpty { authError = error.localizedDescription }
+    }
   }
 
   func refreshMockStream() {
@@ -229,7 +266,7 @@ final class LichessClientModel {
     seekTask = Task { [weak self] in
       guard let self else { return }
       do {
-        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        let (bytes, response) = try await self.urlSession.bytes(for: request)
         guard let http = response as? HTTPURLResponse else { return }
         if !(200..<300).contains(http.statusCode) {
           await self.handleSeekFailure(message: "Seek failed with status \(http.statusCode).")
@@ -405,7 +442,7 @@ final class LichessClientModel {
     opponentPresenceMessage = nil
     canClaimVictory = false
     canClaimDraw = false
-    pendingSubmittedMove = nil
+    abandonMoveSubmission()
     isBoardFlipped = false
     pendingPromotion = nil
   }
@@ -532,6 +569,7 @@ final class LichessClientModel {
   }
 
   private func submitMove(_ move: String) {
+    guard isConfigured else { return }
     guard !activeGame.id.isEmpty else {
       events.insert(
         LichessEvent(title: "Move blocked", detail: "No live game is connected.", systemImage: "exclamationmark.triangle"),
@@ -541,27 +579,50 @@ final class LichessClientModel {
     }
 
     pendingPromotion = nil
-    isSubmittingMove = true
+    // Capture both the destination game and the board the player moved on.
+    let request = api.moveRequest(gameId: activeGame.id, move: move)
+    let id = UUID()
+    let origin = movePosition
+    let intent = LichessRequestIntent()
     events.insert(
       LichessEvent(title: "Sending move", detail: move, systemImage: "arrow.up.right.square"),
       at: 0
     )
 
-    Task { [weak self] in
-      guard let self else { return }
+    let response = Task<Void, Never> { [weak self, apiClient] in
       do {
-        _ = try await self.apiClient.data(for: self.api.moveRequest(gameId: self.activeGame.id, move: move))
-        await MainActor.run {
-          self.applyConfirmedLocalMove(move)
-          self.isSubmittingMove = false
-        }
+        _ = try await apiClient.data(for: request, moveIntent: intent)
+        self?.finishMove(id: id, move: move, error: nil)
       } catch {
-        await self.recordEvent(title: "Move failed", detail: error.localizedDescription, icon: "exclamationmark.triangle")
-        await MainActor.run {
-          self.isSubmittingMove = false
-        }
+        self?.finishMove(id: id, move: move, error: error)
       }
     }
+    moveSubmission = MoveSubmission(id: id, origin: origin, intent: intent, response: response)
+  }
+
+  private func finishMove(id: UUID, move: String, error: Error?) {
+    guard let submission = moveSubmission, submission.id == id else { return }
+    moveSubmission = nil
+    guard !submission.intent.isCancelled, isInGame, activeGame.status == "started",
+          movePosition == submission.origin else { return }
+
+    if let error {
+      recordEvent(title: "Move failed", detail: error.localizedDescription, icon: "exclamationmark.triangle")
+    } else {
+      applyConfirmedLocalMove(move)
+    }
+  }
+
+  private func cancelPendingMove() {
+    guard let submission = moveSubmission else { return }
+    submission.intent.cancel()
+    moveSubmission = nil
+    submission.response.cancel()
+  }
+
+  private func abandonMoveSubmission() {
+    cancelPendingMove()
+    unechoedPosition = nil
   }
 
   func selectBoardSquare(_ square: Square) {
@@ -598,6 +659,7 @@ final class LichessClientModel {
   }
 
   func sendChat() {
+    guard isConfigured else { return }
     let text = draftMessage.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !text.isEmpty else {
       return
@@ -701,7 +763,7 @@ final class LichessClientModel {
       var disconnectDetail = "The event stream ended."
 
       do {
-        let (bytes, response) = try await URLSession.shared.bytes(for: api.eventStreamRequest())
+        let (bytes, response) = try await self.urlSession.bytes(for: api.eventStreamRequest())
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse else {
           throw LichessAPIError.invalidResponse
@@ -744,11 +806,14 @@ final class LichessClientModel {
     }
   }
 
-  private func handleEventStreamLine(_ data: Data) {
+  func handleEventStreamLine(_ data: Data) {
     guard let envelope = try? JSONDecoder().decode(EventEnvelope.self, from: data) else { return }
     switch envelope.type {
     case "gameStart":
       guard let event = try? JSONDecoder().decode(GameStartEvent.self, from: data) else { return }
+      // The account stream can replay a start after reconnect. This game already
+      // owns a board stream (or has finished); do not reset its known state.
+      guard !isInGame || activeGame.id != event.game.gameId else { return }
       isSearching = false
       if let pendingDirectChallengeID {
         updateChallengeStatus(id: pendingDirectChallengeID, status: .accepted)
@@ -781,6 +846,7 @@ final class LichessClientModel {
       canClaimVictory = false
       canClaimDraw = false
       pendingPromotion = nil
+      abandonMoveSubmission()
       startGameStream(gameID: event.game.gameId)
       events.insert(
         LichessEvent(title: "Game started", detail: "\((event.game.opponent.username ?? event.game.opponent.id) ?? "Opponent") • \(event.game.speed.capitalized)", systemImage: "play.circle"),
@@ -824,8 +890,10 @@ final class LichessClientModel {
       )
     case "gameFinish":
       guard let event = try? JSONDecoder().decode(GameFinishEvent.self, from: data) else { return }
-      if activeGame.id == event.game.gameId {
+      if isInGame, activeGame.id == event.game.gameId, Self.isPlayingStatus(activeGame.status) {
         activeGame.status = "finished"
+        cancelPendingMove()
+        pendingPromotion = nil
       }
       events.insert(
         LichessEvent(title: "Game finished", detail: event.game.gameId, systemImage: "flag.checkered"),
@@ -1025,7 +1093,7 @@ final class LichessClientModel {
       var disconnectDetail = "The game stream ended."
 
       do {
-        let (bytes, response) = try await URLSession.shared.bytes(for: api.gameStreamRequest(gameId: gameID))
+        let (bytes, response) = try await self.urlSession.bytes(for: api.gameStreamRequest(gameId: gameID))
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse else {
           throw LichessAPIError.invalidResponse
@@ -1071,21 +1139,35 @@ final class LichessClientModel {
     }
   }
 
-  private func handleGameStreamLine(_ data: Data) {
+  // The two streams are independently ordered. An account finish is final but
+  // generic; a terminal board snapshot is authoritative for the exact result.
+  private static func isPlayingStatus(_ status: String) -> Bool {
+    status == "created" || status == "started"
+  }
+
+  private func canApplyBoardStatus(_ incoming: String) -> Bool {
+    Self.isPlayingStatus(activeGame.status) || !Self.isPlayingStatus(incoming)
+  }
+
+  func handleGameStreamLine(_ data: Data) {
     guard let envelope = try? JSONDecoder().decode(EventEnvelope.self, from: data) else { return }
 
     switch envelope.type {
     case "gameFull":
-      guard let event = try? JSONDecoder().decode(GameFullEvent.self, from: data) else { return }
+      guard let event = try? JSONDecoder().decode(GameFullEvent.self, from: data),
+            event.id == activeGame.id else { return }
+      let acceptsStatus = canApplyBoardStatus(event.state.status)
+      // Finish can beat even the first snapshot. Keep that first FEN so a
+      // later terminal move list can still be replayed on a custom board.
+      guard acceptsStatus || (!hasLoadedGameState && activeGame.status == "finished") else { return }
       let myColor = activeGame.myColor.lowercased() == "white" ? "white" : "black"
       let meIsWhite = myColor == "white"
       let opponentPlayer = meIsWhite ? event.black : event.white
 
-      activeGame.id = event.id
       activeGame.opponent = opponentPlayer.name
       activeGame.opponentRating = opponentPlayer.rating ?? activeGame.opponentRating
       activeGame.speed = gameSpeedLabel(speed: event.speed, clock: event.clock, daysPerTurn: event.daysPerTurn)
-      activeGame.status = event.state.status
+      if acceptsStatus { activeGame.status = event.state.status }
       activeInitialFEN = event.initialFen
       updateBoardState(initialFEN: event.initialFen, movesString: event.state.moves)
       updateClockState(
@@ -1099,7 +1181,8 @@ final class LichessClientModel {
         at: 0
       )
     case "gameState":
-      guard let event = try? JSONDecoder().decode(GameStateEvent.self, from: data) else { return }
+      guard let event = try? JSONDecoder().decode(GameStateEvent.self, from: data),
+            canApplyBoardStatus(event.status) else { return }
       let meIsWhite = activeGame.myColor.lowercased() == "white"
       let previousStatus = activeGame.status
       activeGame.status = event.status
@@ -1153,15 +1236,23 @@ final class LichessClientModel {
     activeGame.lastMove = result.lastMove
     activeGame.isMyTurn = board.position.sideToMove == (activeGame.myColor.lowercased() == "white" ? .white : .black)
     pendingPromotion = nil
-    if pendingSubmittedMove == result.lastMove {
-      pendingSubmittedMove = nil
+
+    if let submission = moveSubmission, activeGame.status != "started" || movePosition != submission.origin {
+      // Supersede unsent work as well as its reply, including a queued 429 retry.
+      cancelPendingMove()
+    }
+
+    var isOwnEcho = false
+    if let unechoedPosition, result.moves.count >= unechoedPosition.moves.count {
+      isOwnEcho = movePosition == unechoedPosition
+      self.unechoedPosition = nil
     }
 
     if hasLoadedGameState,
        result.moves.count > previousMoveCount,
        let lastAppliedMove = result.lastAppliedMove,
-       pendingSubmittedMove != result.lastMove {
-      ChessSoundPlayer.shared.play(for: lastAppliedMove)
+       !isOwnEcho {
+      playMoveSound(lastAppliedMove)
     }
   }
 
@@ -1198,15 +1289,16 @@ final class LichessClientModel {
     }
 
     var confirmedBoard = board
-    guard LichessBoardPositionBuilder.apply(uciMove: move, to: &confirmedBoard) != nil else {
+    guard let appliedMove = LichessBoardPositionBuilder.apply(uciMove: move, to: &confirmedBoard) else {
       return
     }
 
-    pendingSubmittedMove = move
     board = confirmedBoard
     activeGame.moves.append(move)
+    unechoedPosition = movePosition
     activeGame.lastMove = move
     activeGame.isMyTurn = board.position.sideToMove == (activeGame.myColor.lowercased() == "white" ? .white : .black)
+    playMoveSound(appliedMove)
   }
 
   private func chessSquare(_ square: BoardSquare) -> Square {
@@ -1218,6 +1310,7 @@ final class LichessClientModel {
   }
 
   private func submitGameAction(title: String, icon: String, request: URLRequest) {
+    guard isConfigured else { return }
     guard !activeGame.id.isEmpty, !isSubmittingGameAction else {
       return
     }

@@ -18,11 +18,15 @@ enum LichessBoardPositionBuilder {
     }
 
     var board = Board(position: startingPosition)
-    let moves = movesString.split(separator: " ").map(String.init)
+    var moves: [String] = []
     var lastAppliedMove: Move?
 
-    for move in moves {
-      lastAppliedMove = apply(uciMove: move, to: &board) ?? lastAppliedMove
+    // A later ply cannot be interpreted independently of a rejected one.
+    for token in movesString.split(separator: " ") {
+      let uci = String(token)
+      guard let move = apply(uciMove: uci, to: &board) else { break }
+      moves.append(uci)
+      lastAppliedMove = move
     }
 
     return LichessBoardPositionResult(
@@ -34,30 +38,41 @@ enum LichessBoardPositionBuilder {
   }
 
   static func apply(uciMove: String, to board: inout Board) -> Move? {
-    guard uciMove.count >= 4 else { return nil }
+    let chars = Array(uciMove)
+    guard chars.count == 4 || chars.count == 5 else { return nil }
+    // ChessKit's Square(String) supplies defaults for malformed coordinates.
+    guard "abcdefgh".contains(chars[0]), "12345678".contains(chars[1]),
+          "abcdefgh".contains(chars[2]), "12345678".contains(chars[3]) else { return nil }
 
-    let start = String(uciMove.prefix(2))
-    let end = String(uciMove.dropFirst(2).prefix(2))
-    let move = board.move(pieceAt: Square(start), to: Square(end))
+    let start = Square(String(chars[0...1]))
+    let end = Square(String(chars[2...3]))
+    guard let piece = board.position.piece(at: start),
+          piece.color == board.position.sideToMove else { return nil }
 
-    guard
-      uciMove.count == 5,
-      let move,
-      case .promotion = board.state
-    else {
-      return move
+    // Validate the suffix before mutating the board, including the required
+    // suffix on a pawn's final rank. Never invent a promotion for the server.
+    let promotionRank = piece.color == .white ? 8 : 1
+    let isPromotion = piece.kind == .pawn && end.rank.value == promotionRank
+    let promotionKind: Piece.Kind?
+    if isPromotion {
+      guard chars.count == 5 else { return nil }
+      switch chars[4] {
+      case "q": promotionKind = .queen
+      case "r": promotionKind = .rook
+      case "b": promotionKind = .bishop
+      case "n": promotionKind = .knight
+      default: return nil
+      }
+    } else {
+      guard chars.count == 4 else { return nil }
+      promotionKind = nil
     }
 
-    let promotionCode = uciMove.suffix(1)
-    let kind: Piece.Kind
-    switch promotionCode {
-    case "q": kind = .queen
-    case "r": kind = .rook
-    case "b": kind = .bishop
-    case "n": kind = .knight
-    default: kind = .queen
+    guard let move = board.move(pieceAt: start, to: end) else { return nil }
+    if let promotionKind {
+      return board.completePromotion(of: move, to: promotionKind)
     }
-    return board.completePromotion(of: move, to: kind)
+    return move
   }
 
   static func outgoingMoveUCI(from start: Square, to end: Square, on board: Board) -> String? {

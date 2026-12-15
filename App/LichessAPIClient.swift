@@ -38,139 +38,163 @@ struct ReconnectBackoff {
   }
 }
 
+/// Invalidating a move and handing an HTTP attempt to URLSession share one
+/// lock. An already-resumed task may reach the server and cannot be recalled.
+final class LichessRequestIntent: @unchecked Sendable {
+  private let lock = NSLock()
+  private var cancelled = false
+
+  var isCancelled: Bool { lock.withLock { cancelled } }
+
+  func cancel() { lock.withLock { cancelled = true } }
+
+  fileprivate func resumeIfCurrent(_ task: URLSessionDataTask) -> Bool {
+    lock.withLock {
+      guard !cancelled else { return false }
+      task.resume()
+      return true
+    }
+  }
+}
+
 actor LichessAPIClient {
   private struct QueuedRequest {
     let id: UUID
     let request: URLRequest
+    let intent: LichessRequestIntent
+    let finishSentMove: Bool
     let continuation: CheckedContinuation<Data, Error>
+    var isRetry = false
   }
 
   private struct ActiveRequest {
-    let id: UUID
-    let continuation: CheckedContinuation<Data, Error>
-    let task: Task<Data, Error>
+    let entry: QueuedRequest
+    let transfer: URLSessionDataTask
   }
 
   private let session: URLSession
   private let cooldown: TimeInterval
-  private let sleeper: (TimeInterval) async -> Void
+  private let sleeper: @Sendable (TimeInterval) async -> Void
+  // Optional offline observer: true means this enqueue handed off immediately.
+  private let didSchedule: (@Sendable (URLRequest, Bool) -> Void)?
   private var queue: [QueuedRequest] = []
   private var activeRequest: ActiveRequest?
+  // The server's limit belongs to the entire FIFO, not to the cancelled move.
+  private var cooldownTask: Task<Void, Never>?
 
   init(
     session: URLSession = .shared,
     cooldown: TimeInterval = 60,
-    sleeper: @escaping (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
+    didSchedule: (@Sendable (URLRequest, Bool) -> Void)? = nil,
+    sleeper: @escaping @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
   ) {
     self.session = session
     self.cooldown = cooldown
+    self.didSchedule = didSchedule
     self.sleeper = sleeper
   }
 
-  func data(for request: URLRequest) async throws -> Data {
+  func data(for request: URLRequest, moveIntent: LichessRequestIntent? = nil) async throws -> Data {
     let id = UUID()
-
+    let intent = moveIntent ?? LichessRequestIntent()
     return try await withTaskCancellationHandler {
-      try await withCheckedThrowingContinuation { continuation in
-        enqueue(QueuedRequest(id: id, request: request, continuation: continuation))
+      try Task.checkCancellation()
+      return try await withCheckedThrowingContinuation { continuation in
+        guard !intent.isCancelled else {
+          continuation.resume(throwing: CancellationError())
+          return
+        }
+        queue.append(QueuedRequest(id: id, request: request, intent: intent,
+                                   finishSentMove: moveIntent != nil, continuation: continuation))
+        startNextIfNeeded()
+        didSchedule?(request, activeRequest?.entry.id == id)
       }
     } onCancel: {
-      Task {
-        await self.cancel(id: id)
-      }
+      intent.cancel()
+      Task { await self.cancel(id: id) }
     }
-  }
-
-  private func enqueue(_ request: QueuedRequest) {
-    guard !Task.isCancelled else {
-      request.continuation.resume(throwing: CancellationError())
-      return
-    }
-
-    queue.append(request)
-    startNextIfNeeded()
   }
 
   private func cancel(id: UUID) {
     if let index = queue.firstIndex(where: { $0.id == id }) {
-      let request = queue.remove(at: index)
-      request.continuation.resume(throwing: CancellationError())
+      queue.remove(at: index).continuation.resume(throwing: CancellationError())
       return
     }
-
-    guard activeRequest?.id == id else { return }
-    activeRequest?.task.cancel()
+    // Drain a move already handed to URLSession: it could have been accepted
+    // or rate-limited. Its owner no longer applies the result. Other callers
+    // retain ordinary URLSession transfer cancellation.
+    if let activeRequest, activeRequest.entry.id == id, !activeRequest.entry.finishSentMove {
+      activeRequest.transfer.cancel()
+    }
   }
 
   private func startNextIfNeeded() {
-    guard activeRequest == nil, !queue.isEmpty else { return }
-
-    let request = queue.removeFirst()
-    let task = Task { [session, cooldown, sleeper] in
-      try await Self.perform(request: request.request, session: session, cooldown: cooldown, sleeper: sleeper)
-    }
-    activeRequest = ActiveRequest(id: request.id, continuation: request.continuation, task: task)
-
-    Task { [weak self] in
-      do {
-        let data = try await task.value
-        await self?.finish(id: request.id, result: .success(data))
-      } catch {
-        await self?.finish(id: request.id, result: .failure(error))
+    guard activeRequest == nil, cooldownTask == nil else { return }
+    while !queue.isEmpty {
+      let entry = queue.removeFirst()
+      if entry.intent.isCancelled {
+        entry.continuation.resume(throwing: CancellationError())
+        continue
       }
+      let id = entry.id
+      let transfer = session.dataTask(with: entry.request) { [weak self] data, response, error in
+        Task { await self?.finish(id: id, data: data, response: response, error: error) }
+      }
+      guard entry.intent.resumeIfCurrent(transfer) else {
+        // An unresumed task never starts network I/O. Its cancellation callback
+        // has no matching active request and cannot complete this continuation.
+        transfer.cancel()
+        entry.continuation.resume(throwing: CancellationError())
+        continue
+      }
+      activeRequest = ActiveRequest(entry: entry, transfer: transfer)
+      return
     }
   }
 
-  private func finish(id: UUID, result: Result<Data, Error>) {
-    guard let activeRequest, activeRequest.id == id else { return }
-
+  private func finish(id: UUID, data: Data?, response: URLResponse?, error: Error?) {
+    guard let activeRequest, activeRequest.entry.id == id else { return }
     self.activeRequest = nil
-    activeRequest.continuation.resume(with: result)
+    var entry = activeRequest.entry
+    let http = response as? HTTPURLResponse
+    if http?.statusCode == 429 {
+      // Even a cancelled move or a second 429 must protect the next caller.
+      startCooldown()
+    }
+
+    if entry.intent.isCancelled {
+      entry.continuation.resume(throwing: CancellationError())
+    } else if let error {
+      entry.continuation.resume(throwing: error)
+    } else if let http {
+      if http.statusCode == 429 {
+        if entry.isRetry {
+          entry.continuation.resume(throwing: LichessAPIError.rateLimited)
+        } else {
+          entry.isRetry = true
+          queue.insert(entry, at: 0)
+        }
+      } else if (200..<300).contains(http.statusCode) {
+        entry.continuation.resume(returning: data ?? Data())
+      } else {
+        let body = data.flatMap { String(data: $0, encoding: .utf8) }
+        entry.continuation.resume(throwing: LichessAPIError.http(statusCode: http.statusCode, body: body))
+      }
+    } else {
+      entry.continuation.resume(throwing: LichessAPIError.invalidResponse)
+    }
     startNextIfNeeded()
   }
 
-  private nonisolated static func perform(
-    request: URLRequest,
-    session: URLSession,
-    cooldown: TimeInterval,
-    sleeper: @escaping (TimeInterval) async -> Void
-  ) async throws -> Data {
-    for attempt in 0...1 {
-      try Task.checkCancellation()
-      let data: Data
-      let response: URLResponse
-      do {
-        (data, response) = try await session.data(for: request)
-      } catch {
-        if Task.isCancelled {
-          throw CancellationError()
-        }
-        throw error
-      }
-      try Task.checkCancellation()
-
-      guard let httpResponse = response as? HTTPURLResponse else {
-        throw LichessAPIError.invalidResponse
-      }
-
-      if httpResponse.statusCode == 429 {
-        if attempt == 1 {
-          throw LichessAPIError.rateLimited
-        }
-
-        await sleeper(cooldown)
-        try Task.checkCancellation()
-        continue
-      }
-
-      guard (200..<300).contains(httpResponse.statusCode) else {
-        let body = String(data: data, encoding: .utf8)
-        throw LichessAPIError.http(statusCode: httpResponse.statusCode, body: body)
-      }
-
-      return data
+  private func startCooldown() {
+    cooldownTask = Task { [weak self, cooldown, sleeper] in
+      await sleeper(cooldown)
+      await self?.endCooldown()
     }
+  }
 
-    throw LichessAPIError.invalidResponse
+  private func endCooldown() {
+    cooldownTask = nil
+    startNextIfNeeded()
   }
 }
