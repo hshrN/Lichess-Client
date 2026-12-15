@@ -106,9 +106,18 @@ struct ChallengeTimeControl: Decodable {
 }
 
 struct ChallengeCreateResponse: Decodable {
-  var challenge: CreatedChallenge
-}
+  let id: String
 
-struct CreatedChallenge: Decodable {
-  var id: String
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    let id = try container.decode(String.self, forKey: .id)
+    guard !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+      throw DecodingError.dataCorruptedError(forKey: .id, in: container, debugDescription: "Empty challenge ID")
+    }
+    self.id = id
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case id
+  }
 }
