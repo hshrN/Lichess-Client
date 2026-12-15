@@ -178,6 +178,6 @@ struct LichessBoardAPI {
   private func formBody(for items: [URLQueryItem]) -> Data? {
     var body = URLComponents()
     body.queryItems = items
-    return body.percentEncodedQuery?.data(using: String.Encoding.utf8)
+    return body.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B").data(using: String.Encoding.utf8)
   }
 }

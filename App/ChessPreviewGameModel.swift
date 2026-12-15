@@ -6,6 +6,7 @@ import Foundation
 final class ChessPreviewGameModel {
   struct PendingPromotion {
     var move: Move
+    var previousBoard: Board
     var start: Square
     var end: Square
     var color: Piece.Color
@@ -63,6 +64,8 @@ final class ChessPreviewGameModel {
   }
 
   func selectBoardSquare(_ square: Square) {
+    guard pendingPromotion == nil else { return }
+
     if selectedSquare == square {
       selectedSquare = nil
       return
@@ -121,7 +124,10 @@ final class ChessPreviewGameModel {
   }
 
   func cancelPromotion() {
-    reset()
+    guard let pendingPromotion else { return }
+    board = pendingPromotion.previousBoard
+    selectedSquare = pendingPromotion.start
+    self.pendingPromotion = nil
   }
 
   private var checkedKingSquare: Square? {
@@ -141,6 +147,7 @@ final class ChessPreviewGameModel {
   }
 
   private func applyMove(from start: Square, to end: Square) {
+    let previousBoard = board
     guard let initialMove = board.move(pieceAt: start, to: end) else {
       return
     }
@@ -156,6 +163,7 @@ final class ChessPreviewGameModel {
         selectedSquare = nil
         pendingPromotion = PendingPromotion(
           move: initialMove,
+          previousBoard: previousBoard,
           start: start,
           end: end,
           color: board.position.piece(at: end)?.color ?? .white

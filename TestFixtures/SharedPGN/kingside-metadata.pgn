@@ -1,0 +1,6 @@
+﻿[Event "PrivateEvent ♔"]
+[White "PrivatePlayer"]
+[Result "1-0"]
+
+1.e4!$1 {PrivateNote [%clk 0:04:58]} 1...e5 ; PrivateLine
+2.Nf3 Nc6 3.Bb5 a6 4.Ba4 Nf6 5.O-O 1-0
