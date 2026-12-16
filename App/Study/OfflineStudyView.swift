@@ -328,7 +328,7 @@ struct OfflineStudyView: View {
   private func importMessage(_ error: Error) -> String {
     switch error as? OfflineStudy.PGNError {
     case .tooLarge: "This PGN is too large. Try a shorter single line."
-    case .unsupported: "Only standard positions without embedded variations can be imported."
+    case .unsupported: "Only games from the standard starting position can be imported."
     case .invalidMove(let ply): "Half-move \(ply) is invalid. Check the notation and try again."
     case .invalidResult: "Use a matching result at the end, or * for an unfinished line."
     default: "This PGN couldn't be read. Paste one game and try again."

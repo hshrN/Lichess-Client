@@ -30,7 +30,16 @@ struct OfflineStudy: Sendable {
       case .stalemate: result = "1/2-1/2"
       default: result = nil
       }
-      return Snapshot(position: board.position, san: move.san, terminalResult: result)
+      var updated = board.position
+      if case .capture = move.result, move.piece.kind == .pawn, position.piece(at: move.end) == nil {
+        var fields = updated.fen.split(separator: " ").map(String.init)
+        guard fields.count == 6 else { return nil }
+        fields[3] = "-"
+        fields[4] = "0"
+        guard let normalized = Position(fen: fields.joined(separator: " ")) else { return nil }
+        updated = normalized
+      }
+      return Snapshot(position: updated, san: move.san, terminalResult: result)
     }
   }
 
@@ -51,7 +60,9 @@ struct OfflineStudy: Sendable {
 
   init(pgn: String) throws {
     let parsed = try StudyPGN.parse(pgn)
-    tree = try StudyTree(start: .start, recorded: parsed.moves) { $0.playing($1) }
+    var imported = try StudyTree(start: Snapshot.start, recorded: parsed.line.moves) { $0.playing($1) }
+    try StudyPGN.attachVariants(parsed.line, nodes: Array(0...imported.recordedEnd), to: &imported)
+    tree = imported
     recordedResult = parsed.result
   }
 
@@ -101,7 +112,25 @@ private enum StudyPGN {
   typealias Failure = OfflineStudy.PGNError
   static let results: Set<String> = ["1-0", "0-1", "1/2-1/2", "*"]
 
-  static func parse(_ input: String) throws -> (moves: [String], result: String) {
+  struct Line {
+    var moves: [String] = []
+    var variations: [Variation] = []
+  }
+
+  struct Variation {
+    let offset: Int
+    let line: Line
+  }
+
+  static func attachVariants(_ line: Line, nodes: [Int], to tree: inout StudyTree<OfflineStudy.Snapshot>) throws {
+    for variation in line.variations {
+      guard nodes.indices.contains(variation.offset) else { throw Failure.malformed }
+      let branch = try tree.appendVariation(variation.line.moves, at: nodes[variation.offset])
+      try attachVariants(variation.line, nodes: branch, to: &tree)
+    }
+  }
+
+  static func parse(_ input: String) throws -> (line: Line, result: String) {
     guard input.utf8.count <= OfflineStudy.maximumPGNBytes else { throw Failure.tooLarge }
     var header: String?
     var body = ""
@@ -127,7 +156,13 @@ private enum StudyPGN {
           body.append(" ")
           continue
         }
-        if c == "(" || c == ")" { throw Failure.unsupported }
+        if c == "(" || c == ")" {
+          started = true
+          body.append(" ")
+          body.append(c)
+          body.append(" ")
+          continue
+        }
         guard c.isASCII else { throw Failure.malformed }
         if c == "$" { body.append(" ") }
         if !c.isWhitespace { started = true }
@@ -136,21 +171,53 @@ private enum StudyPGN {
       body.append(" ")
     }
     guard !inComment else { throw Failure.malformed }
-    var position = OfflineStudy.Snapshot.start
-    var moves: [String] = []
+    let tokens = body.split(whereSeparator: \.isWhitespace)
+    var index = 0
+    var budget = StudyTreeArchive.maximumNodes - 1
+    let parsed = try readLine(tokens, index: &index, start: .start, startingPly: 0, depth: 0, budget: &budget)
+    guard let result = parsed.result, header == nil || result == header,
+          parsed.end.terminalResult == nil || result == parsed.end.terminalResult else { throw Failure.invalidResult }
+    return (parsed.line, result)
+  }
+
+  private static func readLine(
+    _ tokens: [Substring],
+    index: inout Int,
+    start: OfflineStudy.Snapshot,
+    startingPly: Int,
+    depth: Int,
+    budget: inout Int
+  ) throws -> (line: Line, end: OfflineStudy.Snapshot, result: String?) {
+    guard depth <= 32 else { throw Failure.tooLarge }
+    var position = start
+    var previous: OfflineStudy.Snapshot?
+    var line = Line()
     var result: String?
     var numbered = false
     var dots = 0
-    for word in body.split(whereSeparator: \.isWhitespace) {
+    while index < tokens.count {
+      let word = tokens[index]
+      index += 1
       guard result == nil else { throw Failure.malformed }
+      let ply = startingPly + line.moves.count
+      if word == ")" {
+        guard depth > 0, !numbered, !line.moves.isEmpty else { throw Failure.malformed }
+        return (line, position, nil)
+      }
+      if word == "(" {
+        guard !numbered, let previous, !line.moves.isEmpty else { throw Failure.malformed }
+        let alternate = try readLine(tokens, index: &index, start: previous, startingPly: ply - 1, depth: depth + 1, budget: &budget)
+        line.variations.append(Variation(offset: line.moves.count - 1, line: alternate.line))
+        continue
+      }
       if word.first == "$" {
-        guard !moves.isEmpty, !numbered, UInt8(word.dropFirst()) != nil else { throw Failure.malformed }
+        guard !line.moves.isEmpty, !numbered, UInt8(word.dropFirst()) != nil else { throw Failure.malformed }
         continue
       }
       var token = word
       let digits = token.prefix(while: \.isNumber)
       if !digits.isEmpty, digits.count == token.count || token.dropFirst(digits.count).first == "." {
-        guard !numbered, Int(digits) == moves.count / 2 + 1 else { throw Failure.malformed }
+        guard !numbered, Int(digits) == ply / 2 + 1 else { throw Failure.malformed }
         numbered = true
         token = token.dropFirst(digits.count)
       }
@@ -159,23 +226,24 @@ private enum StudyPGN {
         dots += periods
         token = token.dropFirst(periods)
         if token.isEmpty { continue }
-        guard dots == 0 || dots == (moves.count.isMultiple(of: 2) ? 1 : 3) else { throw Failure.malformed }
+        guard dots == 0 || dots == (ply.isMultiple(of: 2) ? 1 : 3) else { throw Failure.malformed }
       }
       if results.contains(String(token)) {
-        guard !numbered, !moves.isEmpty else { throw Failure.invalidResult }
+        guard depth == 0, !numbered, !line.moves.isEmpty else { throw Failure.invalidResult }
         result = String(token)
         continue
       }
-      guard moves.count < 1024 else { throw Failure.tooLarge }
-      guard let (uci, next) = play(token, in: position) else { throw Failure.invalidMove(moves.count + 1) }
-      moves.append(uci)
+      guard ply < StudyTreeArchive.maximumDepth, budget > 0 else { throw Failure.tooLarge }
+      guard let (uci, next) = play(token, in: position) else { throw Failure.invalidMove(ply + 1) }
+      budget -= 1
+      line.moves.append(uci)
+      previous = position
       position = next
       numbered = false
       dots = 0
     }
-    guard let result, header == nil || result == header,
-          position.terminalResult == nil || result == position.terminalResult else { throw Failure.invalidResult }
-    return (moves, result)
+    guard depth == 0, !numbered else { throw Failure.malformed }
+    return (line, position, result)
   }
 
   private static func readTag(_ line: String, result: inout String?) throws {
@@ -205,12 +273,31 @@ private enum StudyPGN {
     let suffix = san.last
     if suffix == "+" || suffix == "#" { san.removeLast() }
     let bare = san == "0-0" ? "O-O" : san == "0-0-0" ? "O-O-O" : String(san)
-    guard let move = Move(san: bare, position: snapshot.position),
-          let next = snapshot.playing(move.lan), var actual = next.san else { return nil }
+    guard let uci = moveCoordinates(for: bare, in: snapshot.position),
+          let next = snapshot.playing(uci), var actual = next.san else { return nil }
     if suffix == "#", actual.last != "#" { return nil }
     if suffix == "+", actual.last != "+", actual.last != "#" { return nil }
     if actual.last == "+" || actual.last == "#" { actual.removeLast() }
     guard bare == actual else { return nil }
-    return (move.lan, next)
+    return (uci, next)
+  }
+
+  private static func moveCoordinates(for san: String, in position: Position) -> String? {
+    let qualifiedCapture = #"^[KQRBN]([a-h][1-8]|[a-h]|[1-8])x[a-h][1-8]$"#
+    guard san.range(of: qualifiedCapture, options: .regularExpression) != nil else {
+      return Move(san: san, position: position)?.lan
+    }
+    guard let first = san.first, let kind = Piece.Kind(rawValue: String(first)) else { return nil }
+    let target = Square(String(san.suffix(2)))
+    let origin = String(san.dropFirst().dropLast(3))
+    let board = Board(position: position)
+    let candidates = position.pieces.filter { piece in
+      guard piece.kind == kind, piece.color == position.sideToMove else { return false }
+      let square = piece.square
+      guard origin == square.file.rawValue || origin == String(square.rank.value) || origin == square.notation else { return false }
+      return board.canMove(pieceAt: square, to: target)
+    }
+    guard candidates.count == 1, let piece = candidates.first else { return nil }
+    return piece.square.notation + target.notation
   }
 }

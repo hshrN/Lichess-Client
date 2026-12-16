@@ -35,6 +35,14 @@ final class OfflineRulesContractTests: XCTestCase {
     try immediate.tree.play("e5d6")
     XCTAssertEqual(immediate.currentPosition.piece(at: Square("d6"))?.kind, .pawn)
     XCTAssertNil(immediate.currentPosition.piece(at: Square("d5")))
+    XCTAssertEqual(immediate.currentPosition.clock.halfmoves, 0)
+    XCTAssertEqual(immediate.currentPosition.fen.split(separator: " ")[3], "-")
+
+    let quiet = ["g8f6", "g1f3", "f6g8", "f3g1"]
+    for index in 0..<99 { try immediate.tree.play(quiet[index % quiet.count]) }
+    XCTAssertFalse(immediate.drawClaims.fiftyMove)
+    try immediate.tree.play(quiet[3])
+    XCTAssertTrue(immediate.drawClaims.fiftyMove)
 
     var declined = try OfflineStudy(recorded: opening + ["g1f3", "a6a5"])
     let before = declined.currentPosition.fen
@@ -99,6 +107,27 @@ final class OfflineRulesContractTests: XCTestCase {
       try key("4k3/8/8/8/8/8/8/4K2R w K - 0 1"),
       try key("4k3/8/8/8/8/8/8/4K2R w - - 0 1")
     )
+  }
+
+  func testCaptureResetsFiftyMoveClockAndCheckmateTakesPrecedence() throws {
+    let near = try XCTUnwrap(Position(fen: "4k3/8/8/8/8/8/4p3/4R1K1 w - - 99 201"))
+    var capture = StudyTree(start: OfflineStudy.Snapshot(position: near, san: nil, terminalResult: nil)) { $0.playing($1) }
+    try capture.play("e1d1")
+    XCTAssertTrue(OfflineStudyRules.claimableDraws(in: capture).fiftyMove)
+    capture.back()
+    try capture.play("e1e2")
+    XCTAssertEqual(capture.current.position.position.clock.halfmoves, 0)
+    XCTAssertFalse(OfflineStudyRules.claimableDraws(in: capture).fiftyMove)
+
+    let position = try OfflineStudy(recorded: ["f2f3", "e7e5", "g2g4"]).currentPosition
+    var fields = position.fen.split(separator: " ").map(String.init)
+    fields[4] = "99"
+    let nearMate = try XCTUnwrap(Position(fen: fields.joined(separator: " ")))
+    var mate = StudyTree(start: OfflineStudy.Snapshot(position: nearMate, san: nil, terminalResult: nil)) { $0.playing($1) }
+    try mate.play("d8h4")
+    XCTAssertEqual(mate.current.position.position.clock.halfmoves, 100)
+    XCTAssertEqual(mate.current.position.terminalResult, "0-1")
+    XCTAssertEqual(OfflineStudyRules.claimableDraws(in: mate), OfflineDrawClaims())
   }
 
   func testFiftyMoveClaimStartsAtOneHundredHalfMovesAndResetsAfterPawnMove() throws {

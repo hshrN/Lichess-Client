@@ -136,6 +136,22 @@ struct StudyTree<Position> {
     cursor = child
   }
 
+  mutating func appendVariation(_ moves: [String], at start: Int) throws -> [Int] {
+    guard nodes.indices.contains(start) else { throw StudyError.invalidArchive }
+    let selected = cursor
+    defer { cursor = selected }
+    cursor = start
+    var path = [start]
+    for move in moves {
+      let parent = cursor
+      let previous = current.preferred
+      try play(move)
+      if let previous { nodes[parent].preferred = previous }
+      path.append(cursor)
+    }
+    return path
+  }
+
   mutating func visit(_ id: Int) {
     guard nodes.indices.contains(id) else { return }
     if nodes[id].parent == cursor {

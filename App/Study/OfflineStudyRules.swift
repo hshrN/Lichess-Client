@@ -31,6 +31,7 @@ enum OfflineStudyRules {
     let base = fields.prefix(3).joined(separator: " ")
     guard fields[3] != "-" else { return base + " -" }
     let square = Square(String(fields[3]))
+    guard position.piece(at: square) == nil else { return base + " -" }
     let board = Board(position: position)
     let available = position.pieces.contains { piece in
       guard piece.kind == .pawn, piece.color == position.sideToMove else { return false }

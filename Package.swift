@@ -31,7 +31,7 @@ let package = Package(
       sources: [
         "LichessBoardReplayIntegrityTests.swift", "OfflineRulesContractTests.swift", "OfflineStudyArchiveTests.swift",
         "OfflineStudyFileTests.swift", "OfflineStudySessionTests.swift", "OfflineStudyStoreTests.swift",
-        "OfflineStudyTests.swift", "StudyTreeTests.swift"
+        "OfflineStudyTests.swift", "PGN1886Games.swift", "RealGamePGNRoundTripTests.swift", "StudyTreeTests.swift"
       ]
     ),
     .testTarget(

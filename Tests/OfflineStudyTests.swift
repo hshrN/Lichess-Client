@@ -97,7 +97,7 @@ final class OfflineStudyTests: XCTestCase {
   func testUnsupportedOrInvalidInputDoesNotCreateStudy() {
     let bad = [
       "", "1.e5 1-0", "1.e4oops 1-0", "1.e4# 1-0", "1.e4+ 1-0", "1.e4 ♞ 0-1",
-      "1.e4 (1.d4) 1-0", "[Variant \"Atomic\"]\n1.e4 1-0", "[FEN \"x\"]\n1.e4 1-0",
+      "1.e4 (1.d4 1-0", "[Variant \"Atomic\"]\n1.e4 1-0", "[FEN \"x\"]\n1.e4 1-0",
       "[SetUp \"1\"]\n1.e4 1-0", "[Event \"x\" \"y\"]\n1.e4 1-0", "1.e4 {bad 1-0",
       "2.e4 1-0", "1.e4 1... 1-0", "1.e4$300 1-0", "1.e4 1...e4 1-0", "1-0",
       "1.f3 e5 2.g4 Qh4# 1-0", "[Result \"1-0\"]\n1.e4 0-1", "1.e4", "*", "[Result \"*\"]\n1.e4 1-0", "[Result \"1-0\"]\n1.e4 *",
