@@ -5,6 +5,7 @@ struct OfflineStudyView: View {
   @Binding var session: OfflineStudySession
   @Environment(\.dismiss) private var dismiss
   @State private var showingImport = false
+  @State private var importingFEN = false
   @State private var showingFileImporter = false
   @State private var showingFileExporter = false
   @State private var exportedFile: OfflineStudyFileDocument?
@@ -35,11 +36,8 @@ struct OfflineStudyView: View {
           }
         }
 
-        Button("Import PGN", systemImage: "text.badge.plus") {
-          pgn = ""
-          importIssue = nil
-          showingImport = true
-        }
+        Button("Import PGN", systemImage: "text.badge.plus") { beginTextImport(fen: false) }
+        Button("Set Up Position (FEN)", systemImage: "square.grid.3x3") { beginTextImport(fen: true) }
         if let selectedLine = try? session.exportSelectedLine() {
           ShareLink(item: selectedLine) {
             Label("Share selected PGN", systemImage: "square.and.arrow.up")
@@ -51,20 +49,22 @@ struct OfflineStudyView: View {
           Button("Selected Line (PGN)") { exportFile(.selectedPGN) }
             .disabled(session.ply == 0)
           Button("Whole Study (PGN)") { exportFile(.fullPGN) }
+            .disabled(!session.hasMoves)
           Button("Whole Study (JSON)") { exportFile(.fullStudy) }
+            .disabled(!session.hasStudy)
+          Button("Current Position (FEN)") { exportFile(.fen) }
         }
-        .disabled(!session.hasMoves)
         .accessibilityIdentifier("study-file-export")
         Button("Save Study", systemImage: "externaldrive") { confirmation = .save }
-          .disabled(!session.hasMoves)
+          .disabled(!session.hasStudy)
         Button("Open Saved Study", systemImage: "folder") {
-          if session.hasMoves {
+          if session.hasStudy {
             confirmation = .open
           } else {
             useStorage(opening: true)
           }
         }
-        if session.hasMoves {
+        if session.hasStudy {
           Button("New study", role: .destructive) { confirmation = .reset }
         }
         if storageTask != nil {
@@ -197,38 +197,51 @@ struct OfflineStudyView: View {
     }
   }
 
+  private func beginTextImport(fen: Bool) {
+    importingFEN = fen
+    pgn = ""
+    importIssue = nil
+    showingImport = true
+  }
+
   private var importSheet: some View {
     NavigationStack {
       VStack(alignment: .leading, spacing: 12) {
-        Text("Paste a single standard game or unfinished line. Any imported line replaces the open study.")
+        Text(importingFEN
+          ? "Paste a FEN to start from that position. It replaces the open study, not the saved copy."
+          : "Paste a single chess game or unfinished line. It replaces the open study, not the saved copy.")
           .font(.subheadline)
           .foregroundStyle(.secondary)
         TextEditor(text: $pgn)
           .frame(minHeight: 140)
           .border(Color.secondary.opacity(0.25))
-          .accessibilityLabel("PGN text")
-          .accessibilityIdentifier("study-pgn-input")
+          .accessibilityLabel(importingFEN ? "FEN text" : "PGN text")
+          .accessibilityIdentifier(importingFEN ? "study-fen-input" : "study-pgn-input")
         if let importIssue {
           Text(importIssue)
             .foregroundStyle(.secondary)
         }
       }
       .padding()
-      .navigationTitle("Import PGN")
+      .navigationTitle(importingFEN ? "Set Up Position" : "Import PGN")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
           Button("Cancel") { showingImport = false }
         }
         ToolbarItem(placement: .confirmationAction) {
-          Button("Load PGN") {
+          Button(importingFEN ? "Load Position" : "Load PGN") {
             do {
-              try session.replace(withPGN: pgn)
+              if importingFEN {
+                try session.replace(withFEN: pgn)
+              } else {
+                try session.replace(withPGN: pgn)
+              }
               storageNotice = nil
               showingImport = false
               pgn = ""
             } catch {
-              importIssue = importMessage(error)
+              importIssue = importingFEN ? error.localizedDescription : importMessage(error)
             }
           }
           .disabled(pgn.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -282,7 +295,7 @@ struct OfflineStudyView: View {
           try OfflineStudyFileDocument.readPickedFile(url)
         }.value
         guard !Task.isCancelled else { return }
-        if session.hasMoves {
+        if session.hasStudy {
           confirmation = .openFile(incoming)
         } else {
           applyFile(incoming)
@@ -290,13 +303,13 @@ struct OfflineStudyView: View {
       } catch {
         guard !Task.isCancelled else { return }
         if error as? OfflineStudyFiles.Failure == .unsupportedType {
-          storageNotice = "Choose a PGN, text, or whole-study JSON file."
+          storageNotice = "Choose a PGN, FEN, text, or whole-study JSON file."
         } else if error as? OfflineStudyFiles.Failure == .tooLarge || error as? OfflineStudy.PGNError == .tooLarge {
           storageNotice = "This file is too large. The open study is unchanged."
         } else if error as? OfflineStudyArchive.Failure == .unsupportedVersion {
           storageNotice = "This file uses a newer study format. The open study is unchanged."
-        } else if let pgnError = error as? OfflineStudy.PGNError {
-          storageNotice = "\(pgnError.localizedDescription) The open study is unchanged."
+        } else if error is OfflineStudy.PGNError || error is StudyFEN.Failure {
+          storageNotice = "\(error.localizedDescription) The open study is unchanged."
         } else {
           storageNotice = "The study file could not be read. The open study and saved copy are unchanged."
         }
@@ -329,8 +342,10 @@ struct OfflineStudyView: View {
   }
 
   private func importMessage(_ error: Error) -> String {
-    (error as? OfflineStudy.PGNError)?.localizedDescription
-      ?? "This PGN couldn't be read. Paste one game and try again."
+    if error is OfflineStudy.PGNError || error is StudyFEN.Failure {
+      return error.localizedDescription
+    }
+    return "This PGN couldn't be read. Paste one game and try again."
   }
 
   private enum StudyConfirmation {

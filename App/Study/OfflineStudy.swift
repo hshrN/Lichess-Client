@@ -16,7 +16,7 @@ struct OfflineStudy: Sendable {
       switch self {
       case .tooLarge: "This PGN is too large or has too many nested variations."
       case .malformed: "The PGN contains an incomplete comment, variation, or invalid notation."
-      case .unsupported: "Only games from the standard starting position can be imported."
+      case .unsupported: "Only standard chess is supported. A setup game must include a valid FEN."
       case .invalidMove(let ply): "Half-move \(ply) is invalid. Check the chess notation."
       case .invalidResult: "Use a matching result at the end, or * for an unfinished game."
       case .noMoves: "This study has no moves to export."
@@ -28,8 +28,34 @@ struct OfflineStudy: Sendable {
     let position: Position
     let san: String?
     let terminalResult: String?
+    let isInCheck: Bool
 
-    static let start = Snapshot(position: .standard, san: nil, terminalResult: nil)
+    init(position: Position, san: String?, terminalResult: String?, isInCheck: Bool? = nil) {
+      self.position = position
+      self.san = san
+      self.terminalResult = terminalResult
+      self.isInCheck = isInCheck ?? (san?.last == "+" || san?.last == "#")
+    }
+
+    static let start = Snapshot(position: .standard, san: nil, terminalResult: nil, isInCheck: false)
+
+    static func setup(_ fen: String) throws -> Snapshot {
+      let setup = try StudyFEN.parse(fen)
+      let position = setup.position
+      let board = Board(position: position)
+      let hasMove = position.pieces.contains { piece in
+        piece.color == position.sideToMove && !board.legalMoves(forPieceAt: piece.square).isEmpty
+      }
+      let terminal: String?
+      if hasMove {
+        terminal = nil
+      } else if setup.currentKingInCheck {
+        terminal = position.sideToMove == .white ? "0-1" : "1-0"
+      } else {
+        terminal = "1/2-1/2"
+      }
+      return Snapshot(position: position, san: nil, terminalResult: terminal, isInCheck: setup.currentKingInCheck)
+    }
 
     func playing(_ uci: String) -> Snapshot? {
       guard terminalResult == nil, uci.utf8.count <= 5 else { return nil }
@@ -42,15 +68,28 @@ struct OfflineStudy: Sendable {
       default: result = nil
       }
       var updated = board.position
-      if case .capture = move.result, move.piece.kind == .pawn, position.piece(at: move.end) == nil {
-        var fields = updated.fen.split(separator: " ").map(String.init)
-        guard fields.count == 6 else { return nil }
-        fields[3] = "-"
-        fields[4] = "0"
-        guard let normalized = Position(fen: fields.joined(separator: " ")) else { return nil }
-        updated = normalized
+      if case .capture(let captured) = move.result {
+        let enPassant = move.piece.kind == .pawn && position.piece(at: move.end) == nil
+        let lostRight = StudyFEN.castlingRightLost(by: captured)
+        if enPassant || lostRight != nil {
+          var fields = updated.fen.split(separator: " ").map(String.init)
+          guard fields.count == 6 else { return nil }
+          if enPassant {
+            fields[3] = "-"
+            fields[4] = "0"
+          }
+          if let lostRight, fields[2].contains(lostRight) {
+            fields[2].removeAll { $0 == lostRight }
+            if fields[2].isEmpty { fields[2] = "-" }
+          }
+          guard let normalized = Position(fen: fields.joined(separator: " ")) else { return nil }
+          updated = normalized
+        }
       }
-      return Snapshot(position: updated, san: move.san, terminalResult: result)
+      return Snapshot(
+        position: updated, san: move.san, terminalResult: result,
+        isInCheck: move.checkState == .check || move.checkState == .checkmate
+      )
     }
   }
 
@@ -59,6 +98,10 @@ struct OfflineStudy: Sendable {
   let closingComments: [String]
   let hasPGNNavigation: Bool
   var currentPosition: Position { tree.current.position.position }
+  var initialFEN: String? {
+    guard let start = tree.node(at: 0)?.position.position.fen, start != Position.standard.fen else { return nil }
+    return start
+  }
   var drawClaims: OfflineDrawClaims { OfflineStudyRules.claimableDraws(in: tree) }
 
   init() {
@@ -75,9 +118,17 @@ struct OfflineStudy: Sendable {
     hasPGNNavigation = false
   }
 
+  init(fen: String) throws {
+    let start = try Snapshot.setup(fen)
+    tree = StudyTree(start: start) { $0.playing($1) }
+    recordedResult = nil
+    closingComments = []
+    hasPGNNavigation = false
+  }
+
   init(pgn: String) throws {
     let parsed = try StudyPGN.parse(pgn)
-    var imported = try StudyTree(start: Snapshot.start, recorded: parsed.line.moves.map(\.uci)) { $0.playing($1) }
+    var imported = try StudyTree(start: parsed.start, recorded: parsed.line.moves.map(\.uci)) { $0.playing($1) }
     try imported.addAnnotations([], parsed.opening, to: 0)
     try StudyPGN.attachVariants(parsed.line, nodes: Array(0...imported.recordedEnd), to: &imported)
     if let navigation = parsed.navigation {
@@ -107,8 +158,9 @@ struct OfflineStudy: Sendable {
     hasPGNNavigation = parsed.navigation != nil
   }
 
-  init(archive: StudyTreeArchive, recordedResult: String?, closingComments: [String] = []) throws {
-    let restored = try StudyTree(start: Snapshot.start, archive: archive) { $0.playing($1) }
+  init(archive: StudyTreeArchive, recordedResult: String?, closingComments: [String] = [], initialFEN: String? = nil) throws {
+    let start = try initialFEN.map(Snapshot.setup) ?? .start
+    let restored = try StudyTree(start: start, archive: archive) { $0.playing($1) }
     try Self.validateRecordedResult(recordedResult, in: restored)
     guard closingComments.allSatisfy({ StudyAnnotation.comment($0).isValid }) else { throw PGNError.malformed }
     tree = restored
@@ -126,6 +178,8 @@ struct OfflineStudy: Sendable {
     }
   }
 
+  func exportFEN() -> String { currentPosition.fen }
+
   func exportFullPGN() throws -> String {
     try StudyPGN.export(self)
   }
@@ -134,7 +188,8 @@ struct OfflineStudy: Sendable {
     guard tree.cursor != 0 else { throw PGNError.noMoves }
     let recorded = tree.cursor == tree.recordedEnd ? recordedResult : nil
     let result = tree.current.position.terminalResult ?? recorded ?? "*"
-    var text = "[Event \"Local study\"]\n[Site \"?\"]\n[Date \"????.??.??\"]\n[Round \"?\"]\n[White \"?\"]\n[Black \"?\"]\n[Result \"\(result)\"]\n\n"
+    var text = "[Event \"Local study\"]\n[Site \"?\"]\n[Date \"????.??.??\"]\n[Round \"?\"]\n[White \"?\"]\n[Black \"?\"]\n[Result \"\(result)\"]\n"
+      + StudyPGN.setupTags(initialFEN) + "\n"
     var column = 0
     func append(_ token: String) {
       if column + token.count + 1 > 79 {
@@ -148,9 +203,11 @@ struct OfflineStudy: Sendable {
       text += token
       column += token.count
     }
-    for id in tree.path().dropFirst() {
-      guard let node = tree.node(at: id), let san = node.position.san else { throw PGNError.malformed }
-      if node.ply % 2 == 1 { append("\((node.ply + 1) / 2).") }
+    for (index, id) in tree.path().dropFirst().enumerated() {
+      guard let node = tree.node(at: id), let san = node.position.san, let parent = node.parent,
+            let before = tree.node(at: parent)?.position.position else { throw PGNError.malformed }
+      let black = before.sideToMove == .black
+      if !black || index == 0 { append("\(before.clock.fullmoves)" + (black ? "..." : ".")) }
       append(san)
     }
     append(result)

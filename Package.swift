@@ -21,7 +21,7 @@ let package = Package(
         "ChessBoardState.swift", "LichessBoardPositionBuilder.swift", "PromotionPieceOption.swift",
         "Study/OfflineStudy.swift", "Study/OfflineStudyArchive.swift", "Study/OfflineStudyFiles.swift",
         "Study/OfflineStudyRules.swift", "Study/OfflineStudySession.swift", "Study/OfflineStudyStore.swift",
-        "Study/StudyPGN.swift", "Study/StudyTree.swift"
+        "Study/StudyFEN.swift", "Study/StudyPGN.swift", "Study/StudyTree.swift"
       ]
     ),
     .testTarget(
@@ -31,7 +31,7 @@ let package = Package(
       sources: [
         "FullStudyPGNTests.swift", "LichessBoardReplayIntegrityTests.swift", "OfflineRulesContractTests.swift", "OfflineStudyArchiveTests.swift",
         "OfflineStudyFileTests.swift", "OfflineStudySessionTests.swift", "OfflineStudyStoreTests.swift",
-        "OfflineStudyTests.swift", "PGN1886Games.swift", "RealGamePGNRoundTripTests.swift", "StudyTreeTests.swift"
+        "OfflineStudyTests.swift", "PGN1886Games.swift", "RealGamePGNRoundTripTests.swift", "StudyFENTests.swift", "StudyTreeTests.swift"
       ]
     ),
     .testTarget(

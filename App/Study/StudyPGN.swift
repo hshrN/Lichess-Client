@@ -33,6 +33,7 @@ enum StudyPGN {
   }
 
   struct Parsed {
+    let start: OfflineStudy.Snapshot
     let line: Line
     let result: String
     let opening: [StudyAnnotation]
@@ -49,8 +50,18 @@ enum StudyPGN {
 
   private struct Tags {
     var result: String?
+    var setup: String?
+    var fen: String?
     var state: String?
     var choices: [Int: String] = [:]
+
+    func startingSnapshot() throws -> OfflineStudy.Snapshot {
+      switch (setup, fen) {
+      case (nil, nil), ("0", nil): return .start
+      case ("1", let fen?): return try OfflineStudy.Snapshot.setup(fen)
+      default: throw Failure.unsupported
+      }
+    }
 
     func navigation() throws -> Navigation? {
       guard let state else {
@@ -97,17 +108,20 @@ enum StudyPGN {
     guard input.utf8.count <= OfflineStudy.maximumPGNBytes else { throw Failure.tooLarge }
     guard !input.utf8.contains(0) else { throw Failure.malformed }
     let (tokens, tags) = try lex(input)
+    let start = try tags.startingSnapshot()
     var index = 0
     var budget = StudyTreeArchive.maximumNodes - 1
     var opening: [StudyAnnotation] = []
     var closing: [String] = []
     let parsed = try readLine(
-      tokens, index: &index, start: .start, startingPly: 0,
+      tokens, index: &index, start: start, startingPly: 0,
       depth: 0, budget: &budget, opening: &opening, closing: &closing
     )
     guard let result = parsed.result, tags.result == nil || result == tags.result,
           parsed.end.terminalResult == nil || result == parsed.end.terminalResult else { throw Failure.invalidResult }
-    return Parsed(line: parsed.line, result: result, opening: opening, closing: closing, navigation: try tags.navigation())
+    return Parsed(
+      start: start, line: parsed.line, result: result, opening: opening, closing: closing, navigation: try tags.navigation()
+    )
   }
 
   private static func lex(_ input: String) throws -> ([Token], Tags) {
@@ -245,7 +259,7 @@ enum StudyPGN {
         var token = word[...]
         let digits = token.prefix(while: \.isNumber)
         if !digits.isEmpty, digits.count == token.count || token.dropFirst(digits.count).first == "." {
-          guard !numbered, Int(digits) == ply / 2 + 1 else { throw Failure.malformed }
+          guard !numbered, Int(digits) == position.position.clock.fullmoves else { throw Failure.malformed }
           numbered = true
           token = token.dropFirst(digits.count)
         }
@@ -254,7 +268,7 @@ enum StudyPGN {
           dots += periods
           token = token.dropFirst(periods)
           if token.isEmpty { continue }
-          guard dots == 0 || dots == (ply.isMultiple(of: 2) ? 1 : 3) else { throw Failure.malformed }
+          guard dots == 0 || dots == (position.position.sideToMove == .white ? 1 : 3) else { throw Failure.malformed }
         }
         if results.contains(String(token)) {
           guard depth == 0, !numbered, !line.moves.isEmpty else { throw Failure.invalidResult }
@@ -295,9 +309,11 @@ enum StudyPGN {
     case "variant":
       guard value.lowercased() == "standard" else { throw Failure.unsupported }
     case "fen":
-      throw Failure.unsupported
+      guard tags.fen == nil else { throw Failure.malformed }
+      tags.fen = value
     case "setup":
-      guard value == "0" else { throw Failure.unsupported }
+      guard tags.setup == nil, value == "0" || value == "1" else { throw Failure.unsupported }
+      tags.setup = value
     case "result":
       guard tags.result == nil, results.contains(value) else { throw Failure.invalidResult }
       tags.result = value
@@ -312,6 +328,11 @@ enum StudyPGN {
       }
     default: break
     }
+  }
+
+  static func setupTags(_ fen: String?) -> String {
+    guard let fen else { return "" }
+    return "[SetUp \"1\"]\n[FEN \"\(fen)\"]\n"
   }
 
   static func export(_ study: OfflineStudy) throws -> String {
@@ -332,7 +353,8 @@ enum StudyPGN {
     }
     var writer = Writer(
       text: "[Event \"Local study\"]\n[Site \"?\"]\n[Date \"????.??.??\"]\n[Round \"?\"]\n"
-        + "[White \"?\"]\n[Black \"?\"]\n[Result \"\(result)\"]\n[LichessStudyState \"\(state)\"]\n"
+        + "[White \"?\"]\n[Black \"?\"]\n[Result \"\(result)\"]\n"
+        + setupTags(study.initialFEN) + "[LichessStudyState \"\(state)\"]\n"
     )
     for start in stride(from: 0, to: choices.count, by: 24) {
       let group = choices[start..<min(start + 24, choices.count)].joined(separator: " ")
@@ -366,9 +388,10 @@ enum StudyPGN {
         guard let parent = tree.node(at: parentID), let node = tree.node(at: id), let san = node.position.san else {
           throw Failure.malformed
         }
-        let black = node.ply.isMultiple(of: 2)
+        let before = parent.position.position
+        let black = before.sideToMove == .black
         if !black || !followsPlainWhiteMove || !node.leading.isEmpty {
-          token("\((node.ply + 1) / 2)" + (black ? "..." : "."))
+          token("\(before.clock.fullmoves)" + (black ? "..." : "."))
         }
         try annotations(node.leading)
         token(san)

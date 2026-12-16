@@ -22,6 +22,7 @@ enum OfflineStudyArchive {
     var tree: StudyTreeArchive
     var result: RecordedResult
     var closingComments: [String]? = nil
+    var initialFEN: String? = nil
   }
 
   static func encode(_ study: OfflineStudy) throws -> Data {
@@ -31,8 +32,9 @@ enum OfflineStudyArchive {
     let encoder = JSONEncoder()
     encoder.outputFormatting = .sortedKeys
     let data = try encoder.encode(Document(
-      version: 1, tree: study.tree.archive, result: result,
-      closingComments: study.closingComments.isEmpty ? nil : study.closingComments
+      version: study.initialFEN == nil ? 1 : 2, tree: study.tree.archive, result: result,
+      closingComments: study.closingComments.isEmpty ? nil : study.closingComments,
+      initialFEN: study.initialFEN
     ))
     guard data.count <= maximumBytes else { throw Failure.tooLarge }
     return data
@@ -46,12 +48,14 @@ enum OfflineStudyArchive {
     } catch {
       throw Failure.invalid
     }
-    guard document.version == 1 else { throw Failure.unsupportedVersion }
+    guard (document.version == 1 && document.initialFEN == nil) ||
+      (document.version == 2 && document.initialFEN != nil) else { throw Failure.unsupportedVersion }
 
     let result = document.result == .unrecorded ? nil : document.result.rawValue
     do {
       return try OfflineStudy(
-        archive: document.tree, recordedResult: result, closingComments: document.closingComments ?? []
+        archive: document.tree, recordedResult: result, closingComments: document.closingComments ?? [],
+        initialFEN: document.initialFEN
       )
     } catch {
       throw Failure.invalid

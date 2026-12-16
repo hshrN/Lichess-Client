@@ -12,21 +12,22 @@ enum OfflineStudyFiles {
     case selectedPGN
     case fullPGN
     case fullStudy
+    case fen
 
     init(fileExtension value: String) throws {
       switch value.lowercased() {
       case "pgn", "txt": self = .selectedPGN
       case "json": self = .fullStudy
+      case "fen": self = .fen
       default: throw Failure.unsupportedType
       }
     }
-
-    var isPGN: Bool { self != .fullStudy }
 
     var maximumFileBytes: Int {
       switch self {
       case .selectedPGN, .fullPGN: 2 * OfflineStudy.maximumPGNBytes + 2
       case .fullStudy: OfflineStudyArchive.maximumBytes
+      case .fen: 2 * StudyFEN.maximumBytes + 2
       }
     }
   }
@@ -37,7 +38,7 @@ enum OfflineStudyFiles {
 
     func applying(to current: OfflineStudy) -> OfflineStudy {
       var imported = study
-      if format == .selectedPGN {
+      if format == .selectedPGN || format == .fen {
         imported.tree.isFlipped = current.tree.isFlipped
       }
       return imported
@@ -52,6 +53,8 @@ enum OfflineStudyFiles {
       return Data(try study.exportFullPGN().utf8)
     case .fullStudy:
       return try OfflineStudyArchive.encode(study)
+    case .fen:
+      return Data((study.exportFEN() + "\n").utf8)
     }
   }
 
@@ -78,7 +81,7 @@ enum OfflineStudyFiles {
     guard data.count <= format.maximumFileBytes else { throw Failure.tooLarge }
     switch format {
     case .selectedPGN, .fullPGN:
-      var study = try OfflineStudy(pgn: pgnText(data))
+      var study = try OfflineStudy(pgn: studyText(data))
       if study.hasPGNNavigation {
         return Import(study: study, format: .fullPGN)
       }
@@ -86,10 +89,12 @@ enum OfflineStudyFiles {
       return Import(study: study, format: .selectedPGN)
     case .fullStudy:
       return Import(study: try OfflineStudyArchive.decode(data), format: format)
+    case .fen:
+      return Import(study: try OfflineStudy(fen: studyText(data)), format: format)
     }
   }
 
-  private static func pgnText(_ data: Data) throws -> String {
+  private static func studyText(_ data: Data) throws -> String {
     let text: String?
     if data.starts(with: [0xFF, 0xFE]) {
       text = String(data: data.dropFirst(2), encoding: .utf16LittleEndian)

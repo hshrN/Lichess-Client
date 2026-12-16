@@ -5,10 +5,11 @@ struct OfflineStudySession {
     let id: Int
     let ply: Int
     let san: String
+    let number: Int
+    let black: Bool
 
     var notation: String {
-      let number = (ply + 1) / 2
-      return ply.isMultiple(of: 2) ? "\(number)… \(san)" : "\(number). \(san)"
+      black ? "\(number)… \(san)" : "\(number). \(san)"
     }
   }
 
@@ -25,6 +26,7 @@ struct OfflineStudySession {
   var cursor: Int { study.tree.cursor }
   var ply: Int { study.tree.current.ply }
   var hasMoves: Bool { study.tree.count > 1 }
+  var hasStudy: Bool { hasMoves || study.initialFEN != nil }
   var canBack: Bool { study.tree.current.parent != nil }
   var canForward: Bool { study.tree.current.preferred != nil }
   var isTerminal: Bool { study.tree.current.position.terminalResult != nil }
@@ -41,8 +43,7 @@ struct OfflineStudySession {
   var boardState: ChessBoardState {
     let board = Board(position: study.currentPosition)
     let current = study.tree.current
-    let checked = current.position.san?.last == "+" || current.position.san?.last == "#"
-    let king = checked ? board.position.pieces.first {
+    let king = current.position.isInCheck ? board.position.pieces.first {
       $0.kind == .king && $0.color == board.position.sideToMove
     }?.square : nil
     let lastMove = current.move.map {
@@ -57,6 +58,13 @@ struct OfflineStudySession {
       checkedKingSquare: king,
       isFlipped: study.tree.isFlipped
     )
+  }
+
+  mutating func replace(withFEN fen: String) throws {
+    var replacement = try OfflineStudy(fen: fen)
+    replacement.tree.isFlipped = study.tree.isFlipped
+    study = replacement
+    clearSelection()
   }
 
   mutating func replace(withPGN pgn: String) throws {
@@ -145,8 +153,9 @@ struct OfflineStudySession {
   }
 
   private func row(_ id: Int) -> MoveRow? {
-    guard let node = study.tree.node(at: id), let san = node.position.san else { return nil }
-    return MoveRow(id: id, ply: node.ply, san: san)
+    guard let node = study.tree.node(at: id), let san = node.position.san, let parent = node.parent,
+          let before = study.tree.node(at: parent)?.position.position else { return nil }
+    return MoveRow(id: id, ply: node.ply, san: san, number: before.clock.fullmoves, black: before.sideToMove == .black)
   }
 
   private mutating func play(from: Square, to: Square, suffix: String = "") throws {

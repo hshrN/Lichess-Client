@@ -3,20 +3,30 @@ import UniformTypeIdentifiers
 
 struct OfflineStudyFileDocument: FileDocument {
   static let pgnType = UTType(filenameExtension: "pgn", conformingTo: .data) ?? .plainText
+  static let fenType = UTType(filenameExtension: "fen", conformingTo: .plainText) ?? .plainText
 
   static var readableContentTypes: [UTType] {
-    pgnType == .plainText ? [.plainText, .json] : [pgnType, .plainText, .json]
+    [pgnType, fenType, .plainText, .json].reduce(into: []) { types, type in
+      if !types.contains(type) { types.append(type) }
+    }
   }
 
   let data: Data
   let format: OfflineStudyFiles.Format
 
-  var contentType: UTType { format.isPGN ? Self.pgnType : .json }
+  var contentType: UTType {
+    switch format {
+    case .selectedPGN, .fullPGN: Self.pgnType
+    case .fullStudy: .json
+    case .fen: Self.fenType
+    }
+  }
   var filename: String {
     switch format {
     case .selectedPGN: "Lichess Study.pgn"
     case .fullPGN: "Lichess Full Study.pgn"
     case .fullStudy: "Lichess Study.json"
+    case .fen: "Lichess Position.fen"
     }
   }
 
@@ -26,10 +36,19 @@ struct OfflineStudyFileDocument: FileDocument {
   }
 
   init(configuration: ReadConfiguration) throws {
-    let format: OfflineStudyFiles.Format = configuration.contentType.conforms(to: .json) ? .fullStudy : .selectedPGN
     guard let data = configuration.file.regularFileContents else { throw OfflineStudyFiles.Failure.notRegularFile }
-    _ = try OfflineStudyFiles.decode(data, format: format)
-    self.init(data: data, format: format)
+    let type = configuration.contentType
+    let format: OfflineStudyFiles.Format = if type.conforms(to: .json) {
+      .fullStudy
+    } else if type == Self.fenType, Self.fenType != .plainText {
+      .fen
+    } else if type == .plainText, (try? OfflineStudyFiles.decode(data, format: .fen)) != nil {
+      .fen
+    } else {
+      .selectedPGN
+    }
+    let imported = try OfflineStudyFiles.decode(data, format: format)
+    self.init(data: data, format: imported.format)
   }
 
   func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
