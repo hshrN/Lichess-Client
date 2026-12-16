@@ -51,6 +51,24 @@ final class OfflineStudyStoreTests: XCTestCase {
     }
   }
 
+  func testUnwritableStoreDoesNotTruncateItsExistingArchive() throws {
+    try withStore { store in
+      let old = try OfflineStudy(pgn: "1. c4 e5 *")
+      try store.save(old)
+      let bytesBefore = try Data(contentsOf: store.file)
+      let manager = FileManager.default
+      try manager.setAttributes([.posixPermissions: 0o500], ofItemAtPath: store.directory.path)
+      defer { try? manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: store.directory.path) }
+      if manager.isWritableFile(atPath: store.directory.path) {
+        throw XCTSkip("This test process can bypass directory permissions.")
+      }
+      let replacement = try OfflineStudy(pgn: "1. d4 d5 *")
+      XCTAssertThrowsError(try store.save(replacement))
+      XCTAssertEqual(try Data(contentsOf: store.file), bytesBefore)
+      XCTAssertEqual(try store.load().tree.archive, old.tree.archive)
+    }
+  }
+
   func testCorruptOrTruncatedSaveNeverReplacesTheOpenStudyOrItsSelection() throws {
     try withStore { store in
       var session = OfflineStudySession()

@@ -131,7 +131,10 @@ final class OfflineStudyArchiveTests: XCTestCase {
     let opened = try OfflineStudyArchive.decode(data)
     XCTAssertEqual(opened.tree.archive, original.tree.archive)
     XCTAssertEqual(opened.currentPosition.fen, original.currentPosition.fen)
-    XCTAssertEqual(opened.tree.node(at: 1024)?.position.position.fen, original.tree.node(at: 1024)?.position.position.fen)
+    for id in 0..<original.tree.count {
+      XCTAssertEqual(opened.tree.node(at: id)?.position.position.fen, original.tree.node(at: id)?.position.position.fen)
+      XCTAssertEqual(opened.tree.node(at: id)?.position.san, original.tree.node(at: id)?.position.san)
+    }
 
     let valid = try document(original)
     try assertInvalid(valid) { $0.tree.entries.append(.init(parent: 0, move: "e2e4", preferred: nil)) }

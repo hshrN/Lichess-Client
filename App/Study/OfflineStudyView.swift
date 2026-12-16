@@ -4,7 +4,9 @@ struct OfflineStudyView: View {
   @Binding var session: OfflineStudySession
   @Environment(\.dismiss) private var dismiss
   @State private var showingImport = false
-  @State private var showingReset = false
+  @State private var confirmation: StudyConfirmation?
+  @State private var storageNotice: String?
+  @State private var storageTask: Task<Void, Never>?
   @State private var pgn = ""
   @State private var importIssue: String?
   @State private var moveIssue: String?
@@ -39,25 +41,61 @@ struct OfflineStudyView: View {
             Label("Share selected PGN", systemImage: "square.and.arrow.up")
           }
         }
-        if session.hasMoves {
-          Button("New study", role: .destructive) { showingReset = true }
+        Button("Save Study", systemImage: "externaldrive") { confirmation = .save }
+          .disabled(!session.hasMoves)
+        Button("Open Saved Study", systemImage: "folder") {
+          if session.hasMoves {
+            confirmation = .open
+          } else {
+            useStorage(opening: true)
+          }
         }
-        Text("Share a PGN to keep the selected line after you close the app.")
+        if session.hasMoves {
+          Button("New study", role: .destructive) { confirmation = .reset }
+        }
+        if storageTask != nil {
+          ProgressView("Working with saved study…")
+        }
+        if let storageNotice {
+          Text(storageNotice)
+            .font(.footnote)
+            .accessibilityIdentifier("study-storage-status")
+        }
+        Text("Save keeps the whole study on this device. Sharing exports only the selected line.")
           .font(.footnote)
           .foregroundStyle(.secondary)
       }
       .frame(maxWidth: 540)
       .frame(maxWidth: .infinity)
       .padding()
+      .disabled(storageTask != nil)
     }
     .navigationTitle("Offline Study")
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
-      ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+      ToolbarItem(placement: .confirmationAction) {
+        Button("Done") { dismiss() }
+          .disabled(storageTask != nil)
+      }
     }
-    .confirmationDialog("Replace the open study?", isPresented: $showingReset, titleVisibility: .visible) {
-      Button("Start New Study", role: .destructive) { session.reset() }
+    .interactiveDismissDisabled(storageTask != nil)
+    .confirmationDialog(confirmation?.title ?? "", isPresented: Binding(
+      get: { confirmation != nil },
+      set: { if !$0 { confirmation = nil } }
+    ), titleVisibility: .visible, presenting: confirmation) { action in
+      Button(action.button, role: action == .save ? nil : .destructive) {
+        switch action {
+        case .reset:
+          session.reset()
+          storageNotice = nil
+        case .save: useStorage(opening: false)
+        case .open: useStorage(opening: true)
+        }
+      }
+    } message: { action in
+      Text(action.message)
     }
+    .onDisappear { storageTask?.cancel() }
     .alert("Move not added", isPresented: Binding(
       get: { moveIssue != nil },
       set: { if !$0 { moveIssue = nil } }
@@ -153,6 +191,7 @@ struct OfflineStudyView: View {
           Button("Load PGN") {
             do {
               try session.replace(withPGN: pgn)
+              storageNotice = nil
               showingImport = false
               pgn = ""
             } catch {
@@ -165,6 +204,40 @@ struct OfflineStudyView: View {
     }
   }
 
+  private func useStorage(opening: Bool) {
+    guard storageTask == nil else { return }
+    storageNotice = nil
+    let snapshot = session.study
+
+    storageTask = Task { @MainActor in
+      defer { storageTask = nil }
+      do {
+        let storage = try OfflineStudyStore.onDevice()
+        if opening {
+          let restored = try await Task.detached(priority: .userInitiated) { try storage.load() }.value
+          guard !Task.isCancelled else { return }
+          session.restore(restored)
+          storageNotice = "Saved study opened."
+        } else {
+          try await Task.detached(priority: .userInitiated) { try storage.save(snapshot) }.value
+          guard !Task.isCancelled else { return }
+          storageNotice = "Study saved on this device."
+        }
+      } catch {
+        guard !Task.isCancelled else { return }
+        if !opening {
+          storageNotice = "The study could not be saved. The open study is unchanged."
+        } else if error as? OfflineStudyStore.Failure == .notFound {
+          storageNotice = "No study is saved on this device yet."
+        } else if error as? OfflineStudyArchive.Failure == .unsupportedVersion {
+          storageNotice = "This save uses a newer format. The open study is unchanged."
+        } else {
+          storageNotice = "The saved study could not be read. The open study is unchanged."
+        }
+      }
+    }
+  }
+
   private func importMessage(_ error: Error) -> String {
     switch error as? OfflineStudy.PGNError {
     case .tooLarge: "This PGN is too large. Try a shorter single line."
@@ -172,6 +245,34 @@ struct OfflineStudyView: View {
     case .invalidMove(let ply): "Half-move \(ply) is invalid. Check the notation and try again."
     case .invalidResult: "Use a matching result at the end, or * for an unfinished line."
     default: "This PGN couldn't be read. Paste one game and try again."
+    }
+  }
+
+  private enum StudyConfirmation {
+    case reset, save, open
+
+    var title: LocalizedStringKey {
+      switch self {
+      case .reset: "Start a new study?"
+      case .save: "Save this study?"
+      case .open: "Open the saved study?"
+      }
+    }
+
+    var button: LocalizedStringKey {
+      switch self {
+      case .reset: "Start New Study"
+      case .save: "Save on Device"
+      case .open: "Replace Open Study"
+      }
+    }
+
+    var message: LocalizedStringKey {
+      switch self {
+      case .reset: "This clears the open study, not the saved copy."
+      case .save: "This replaces the previous saved study, if there is one."
+      case .open: "This replaces the open study. The saved copy is not changed."
+      }
     }
   }
 
