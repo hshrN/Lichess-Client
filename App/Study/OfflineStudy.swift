@@ -77,7 +77,7 @@ struct OfflineStudy {
 
 private enum StudyPGN {
   typealias Failure = OfflineStudy.PGNError
-  static let results = ["1-0", "0-1", "1/2-1/2"]
+  static let results: Set<String> = ["1-0", "0-1", "1/2-1/2", "*"]
 
   static func parse(_ input: String) throws -> (moves: [String], result: String) {
     guard input.utf8.count <= 128 * 1024 else { throw Failure.tooLarge }

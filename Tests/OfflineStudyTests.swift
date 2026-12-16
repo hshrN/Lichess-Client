@@ -3,7 +3,7 @@ import XCTest
 @testable import Lichess_Board
 
 final class OfflineStudyTests: XCTestCase {
-  func testRustMainLinesMatchSANAndIndependentBoardPlacements() throws {
+  func testMainLinesMatchSANAndIndependentBoardPlacements() throws {
     let lines = [
       ("1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 4. Ba4 Nf6 5. O-O 1-0", "r1bqkb1r/1ppp1ppp/p1n2n2/4p3/B3P3/5N2/PPPP1PPP/RNBQ1RK1"),
       ("1. d4 d5 2. Nc3 Nc6 3. Bf4 Bf5 4. Qd2 Qd7 5. O-O-O O-O-O 1/2-1/2", "2kr1bnr/pppqpppp/2n5/3p1b2/3P1B2/2N5/PPPQPPPP/2KR1BNR"),
@@ -16,9 +16,10 @@ final class OfflineStudyTests: XCTestCase {
       ("1. e3 a5 2. Qh5 Ra6 3. Qxa5 h5 4. Qxc7 Rah6 5. h4 f6 6. Qxd7+ Kf7 7. Qxb7 Qd3 8. Qxb8 Qh7 9. Qxc8 Kg6 10. Qe6 1/2-1/2", "5bnr/4p1pq/4Qpkr/7p/7P/4P3/PPPP1PP1/RNB1KBNR")
     ]
     for (line, placement) in lines {
-      let study = try OfflineStudy(pgn: "[White \"PrivateName\"]\n\n{PrivateNote} \(line)")
+      let study = try OfflineStudy(pgn: "[White \"Example Player\"]\n\n{Fixture note} \(line)")
       let exported = try study.exportSelectedLine()
-      XCTAssertFalse(exported.contains("Private"))
+      XCTAssertFalse(exported.contains("Example Player"))
+      XCTAssertFalse(exported.contains("Fixture note"))
       let body = exported.components(separatedBy: "\n\n")[1]
       XCTAssertEqual(body.split(whereSeparator: \.isWhitespace).joined(separator: " "), line)
       let fen = study.currentPosition.fen
@@ -66,7 +67,10 @@ final class OfflineStudyTests: XCTestCase {
     try study.tree.play("d8f6")
     let unfinished = try study.exportSelectedLine()
     XCTAssertTrue(unfinished.contains("1. f3 e5 2. g4 Qf6 *"))
-    XCTAssertThrowsError(try OfflineStudy(pgn: unfinished))
+    let reopened = try OfflineStudy(pgn: unfinished)
+    XCTAssertEqual(reopened.recordedResult, "*")
+    XCTAssertEqual(reopened.currentPosition.fen, study.currentPosition.fen)
+    XCTAssertEqual(try reopened.exportSelectedLine(), unfinished)
     study.tree.back()
     try study.tree.play("d8h4")
     XCTAssertTrue(try study.exportSelectedLine().contains("1. f3 e5 2. g4 Qh4# 0-1"))
@@ -78,7 +82,7 @@ final class OfflineStudyTests: XCTestCase {
   }
 
   func testAnnotationsAndNumbersNormalizeWithoutCopyingMetadata() throws {
-    let pgn = "\u{feff}%private\r\n[Event \"Chess ♔\"]\r\n[Result \"1-0\"]\r\n1.e4!$1 { [%clk 0:04:58] } 1...e5 ; comment\n2.Nf3 Nc6 3.Bb5 a6 4.Ba4 Nf6 5.0-0!? 1-0"
+    let pgn = "\u{feff}%discard this line\r\n[Event \"Chess ♔\"]\r\n[Result \"1-0\"]\r\n1.e4!$1 { [%clk 0:04:58] } 1...e5 ; comment\n2.Nf3 Nc6 3.Bb5 a6 4.Ba4 Nf6 5.0-0!? 1-0"
     let study = try OfflineStudy(pgn: pgn)
     XCTAssertEqual(study.tree.selectedLine.joined(separator: " "), "e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6 e1g1")
     let text = try study.exportSelectedLine()
@@ -96,13 +100,29 @@ final class OfflineStudyTests: XCTestCase {
       "1.e4 (1.d4) 1-0", "[Variant \"Atomic\"]\n1.e4 1-0", "[FEN \"x\"]\n1.e4 1-0",
       "[SetUp \"1\"]\n1.e4 1-0", "[Event \"x\" \"y\"]\n1.e4 1-0", "1.e4 {bad 1-0",
       "2.e4 1-0", "1.e4 1... 1-0", "1.e4$300 1-0", "1.e4 1...e4 1-0", "1-0",
-      "1.f3 e5 2.g4 Qh4# 1-0", "[Result \"1-0\"]\n1.e4 0-1", "1.e4 *", "1.e4",
+      "1.f3 e5 2.g4 Qh4# 1-0", "[Result \"1-0\"]\n1.e4 0-1", "1.e4", "*", "[Result \"*\"]\n1.e4 1-0", "[Result \"1-0\"]\n1.e4 *",
+      "1.f3 e5 2.g4 Qh4# *", "1.e4 * 1...e5",
       "1.e4 1-0 1.d4 0-1", "1.e4 1-0\n[Event \"Second\"]", "1.Nf3 d5 2.d4 Nf6 3.Nd2 1-0",
       "1.0-0 1-0", "1.e4 e5 2.Nf3 Nc6 3.Bb5 a6 4.Ba4 Nf6 5.0-0+ 1-0"
     ]
     for text in bad {
       XCTAssertThrowsError(try OfflineStudy(pgn: text), text)
     }
+  }
+
+  func testUnfinishedStudyCanContinueAfterExportAndImport() throws {
+    var study = try OfflineStudy(recorded: ["d2d4", "g8f6", "c2c4"])
+    let firstExport = try study.exportSelectedLine()
+    XCTAssertTrue(firstExport.contains("[Result \"*\"]"))
+    XCTAssertTrue(firstExport.hasSuffix("1. d4 Nf6 2. c4 *\n\n"))
+    var restored = try OfflineStudy(pgn: firstExport)
+    XCTAssertEqual(restored.tree.selectedLine, study.tree.selectedLine)
+    XCTAssertEqual(restored.currentPosition.fen, study.currentPosition.fen)
+    XCTAssertEqual(try restored.exportSelectedLine(), firstExport)
+    try restored.tree.play("e7e6")
+    try study.tree.play("e7e6")
+    XCTAssertEqual(restored.currentPosition.fen, study.currentPosition.fen)
+    XCTAssertEqual(try restored.exportSelectedLine(), try study.exportSelectedLine())
   }
 
   func testBoundedInputAndLineWrapping() throws {
