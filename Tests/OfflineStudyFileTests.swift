@@ -105,6 +105,17 @@ final class OfflineStudyFileTests: XCTestCase {
     }
   }
 
+  func testCoordinatedTemporaryNameStillUsesSelectedFileFormat() throws {
+    try withFolder { folder in
+      let coordinated = folder.appendingPathComponent("Provider Temporary File")
+      try Data("1. e4 e5 *".utf8).write(to: coordinated)
+      XCTAssertThrowsError(try OfflineStudyFiles.load(coordinated))
+      let pgn = try OfflineStudyFiles.load(coordinated, expectedFormat: .selectedPGN)
+      XCTAssertEqual(pgn.study.tree.node(at: 2)?.move, "e7e5")
+      XCTAssertThrowsError(try OfflineStudyFiles.load(coordinated, expectedFormat: .fullStudy))
+    }
+  }
+
   func testDamagedExternalFilesLeaveBothOpenAndInternalSavedStudiesUnchanged() throws {
     try withFolder { folder in
       let store = OfflineStudyStore(directory: folder.appendingPathComponent("Saved", isDirectory: true))

@@ -54,6 +54,8 @@ final class SignedOutUITests: XCTestCase {
     app.buttons["Next move"].tap()
     XCTAssertEqual(cursor.label, "1… c5")
     XCTAssertTrue(app.buttons["Share selected PGN"].exists)
+    XCTAssertTrue(app.descendants(matching: .any)["study-file-open"].exists)
+    XCTAssertTrue(app.descendants(matching: .any)["study-file-export"].exists)
     XCTAssertFalse(app.buttons["Next move"].isEnabled)
 
     app.buttons["Done"].tap()

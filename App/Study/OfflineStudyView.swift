@@ -1,9 +1,13 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct OfflineStudyView: View {
   @Binding var session: OfflineStudySession
   @Environment(\.dismiss) private var dismiss
   @State private var showingImport = false
+  @State private var showingFileImporter = false
+  @State private var showingFileExporter = false
+  @State private var exportedFile: OfflineStudyFileDocument?
   @State private var confirmation: StudyConfirmation?
   @State private var storageNotice: String?
   @State private var storageTask: Task<Void, Never>?
@@ -41,6 +45,15 @@ struct OfflineStudyView: View {
             Label("Share selected PGN", systemImage: "square.and.arrow.up")
           }
         }
+        Button("Open Study File", systemImage: "doc.badge.plus") { showingFileImporter = true }
+          .accessibilityIdentifier("study-file-open")
+        Menu("Export Study File", systemImage: "square.and.arrow.up") {
+          Button("Selected Line (PGN)") { exportFile(.selectedPGN) }
+            .disabled(session.ply == 0)
+          Button("Whole Study (JSON)") { exportFile(.fullStudy) }
+        }
+        .disabled(!session.hasMoves)
+        .accessibilityIdentifier("study-file-export")
         Button("Save Study", systemImage: "externaldrive") { confirmation = .save }
           .disabled(!session.hasMoves)
         Button("Open Saved Study", systemImage: "folder") {
@@ -54,14 +67,14 @@ struct OfflineStudyView: View {
           Button("New study", role: .destructive) { confirmation = .reset }
         }
         if storageTask != nil {
-          ProgressView("Working with saved study…")
+          ProgressView("Working with study…")
         }
         if let storageNotice {
           Text(storageNotice)
             .font(.footnote)
             .accessibilityIdentifier("study-storage-status")
         }
-        Text("Save keeps the whole study on this device. Sharing exports only the selected line.")
+        Text("Save keeps one study on this device. Export a whole study to keep every variation in a file.")
           .font(.footnote)
           .foregroundStyle(.secondary)
       }
@@ -83,13 +96,14 @@ struct OfflineStudyView: View {
       get: { confirmation != nil },
       set: { if !$0 { confirmation = nil } }
     ), titleVisibility: .visible, presenting: confirmation) { action in
-      Button(action.button, role: action == .save ? nil : .destructive) {
+      Button(action.button, role: action.isReplacing ? .destructive : nil) {
         switch action {
         case .reset:
           session.reset()
           storageNotice = nil
         case .save: useStorage(opening: false)
         case .open: useStorage(opening: true)
+        case .openFile(let incoming): applyFile(incoming)
         }
       }
     } message: { action in
@@ -104,6 +118,16 @@ struct OfflineStudyView: View {
     } message: {
       Text(moveIssue ?? "")
     }
+    .fileImporter(isPresented: $showingFileImporter, allowedContentTypes: OfflineStudyFileDocument.readableContentTypes) {
+      openPickedFile($0)
+    }
+    .fileExporter(
+      isPresented: $showingFileExporter,
+      document: exportedFile,
+      contentType: exportedFile?.contentType ?? .json,
+      defaultFilename: exportedFile?.filename,
+      onCompletion: finishFileExport
+    )
     .sheet(isPresented: $showingImport) { importSheet }
     .sheet(isPresented: Binding(
       get: { session.pendingPromotion != nil },
@@ -238,6 +262,61 @@ struct OfflineStudyView: View {
     }
   }
 
+  private func openPickedFile(_ selection: Result<URL, Error>) {
+    guard storageTask == nil else { return }
+    storageNotice = nil
+    storageTask = Task { @MainActor in
+      defer { storageTask = nil }
+      do {
+        let url = try selection.get()
+        let incoming = try await Task.detached(priority: .userInitiated) {
+          try OfflineStudyFileDocument.readPickedFile(url)
+        }.value
+        guard !Task.isCancelled else { return }
+        if session.hasMoves {
+          confirmation = .openFile(incoming)
+        } else {
+          applyFile(incoming)
+        }
+      } catch {
+        guard !Task.isCancelled else { return }
+        if error as? OfflineStudyFiles.Failure == .unsupportedType {
+          storageNotice = "Choose a PGN, text, or whole-study JSON file."
+        } else if error as? OfflineStudyFiles.Failure == .tooLarge || error as? OfflineStudy.PGNError == .tooLarge {
+          storageNotice = "This file is too large. The open study is unchanged."
+        } else if error as? OfflineStudyArchive.Failure == .unsupportedVersion {
+          storageNotice = "This file uses a newer study format. The open study is unchanged."
+        } else {
+          storageNotice = "The study file could not be read. The open study and saved copy are unchanged."
+        }
+      }
+    }
+  }
+
+  private func applyFile(_ incoming: OfflineStudyFiles.Import) {
+    let study = incoming.applying(to: session.study)
+    session.restore(study)
+    storageNotice = "Study file opened. The saved copy is unchanged."
+  }
+
+  private func exportFile(_ format: OfflineStudyFiles.Format) {
+    do {
+      let data = try OfflineStudyFiles.export(session.study, format: format)
+      exportedFile = OfflineStudyFileDocument(data: data, format: format)
+      showingFileExporter = true
+    } catch {
+      storageNotice = "The study file could not be prepared."
+    }
+  }
+
+  private func finishFileExport(_ result: Result<URL, Error>) {
+    exportedFile = nil
+    switch result {
+    case .success: storageNotice = "Study file exported."
+    case .failure: storageNotice = "The study file could not be exported."
+    }
+  }
+
   private func importMessage(_ error: Error) -> String {
     switch error as? OfflineStudy.PGNError {
     case .tooLarge: "This PGN is too large. Try a shorter single line."
@@ -250,12 +329,19 @@ struct OfflineStudyView: View {
 
   private enum StudyConfirmation {
     case reset, save, open
+    case openFile(OfflineStudyFiles.Import)
+
+    var isReplacing: Bool {
+      if case .save = self { return false }
+      return true
+    }
 
     var title: LocalizedStringKey {
       switch self {
       case .reset: "Start a new study?"
       case .save: "Save this study?"
       case .open: "Open the saved study?"
+      case .openFile: "Open this study file?"
       }
     }
 
@@ -263,7 +349,7 @@ struct OfflineStudyView: View {
       switch self {
       case .reset: "Start New Study"
       case .save: "Save on Device"
-      case .open: "Replace Open Study"
+      case .open, .openFile: "Replace Open Study"
       }
     }
 
@@ -271,7 +357,7 @@ struct OfflineStudyView: View {
       switch self {
       case .reset: "This clears the open study, not the saved copy."
       case .save: "This replaces the previous saved study, if there is one."
-      case .open: "This replaces the open study. The saved copy is not changed."
+      case .open, .openFile: "This replaces the open study. The saved copy is not changed."
       }
     }
   }

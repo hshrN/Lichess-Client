@@ -50,9 +50,9 @@ enum OfflineStudyFiles {
     }
   }
 
-  static func load(_ file: URL) throws -> Import {
+  static func load(_ file: URL, expectedFormat: Format? = nil) throws -> Import {
     guard file.isFileURL else { throw Failure.notRegularFile }
-    let format = try Format(fileExtension: file.pathExtension)
+    let format = try expectedFormat ?? Format(fileExtension: file.pathExtension)
     let info = try FileManager.default.attributesOfItem(atPath: file.path)
     guard info[.type] as? FileAttributeType == .typeRegular else { throw Failure.notRegularFile }
     let limit = format.maximumFileBytes
