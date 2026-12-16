@@ -4,6 +4,8 @@ struct ContentView: View {
   @AppStorage("appearanceMode") private var appearanceModeRaw = AppearanceMode.system.rawValue
   @State private var model = LichessClientModel()
   @State private var showingSettings = false
+  @State private var showingStudy = false
+  @State private var studySession = OfflineStudySession()
 
   var body: some View {
     NavigationStack {
@@ -34,6 +36,14 @@ struct ContentView: View {
         }
 
         ToolbarItemGroup(placement: .topBarTrailing) {
+          if canOpenStudy {
+            Button("Offline Study", systemImage: "book") {
+              guard canOpenStudy else { return }
+              showingStudy = true
+            }
+            .labelStyle(.iconOnly)
+          }
+
           Button("Refresh", systemImage: "arrow.clockwise") {
             model.refreshMockStream()
           }
@@ -64,6 +74,18 @@ struct ContentView: View {
             }
         }
       }
+      .sheet(isPresented: $showingStudy, onDismiss: { studySession.cancelPromotion() }) {
+        if canOpenStudy {
+          NavigationStack {
+            OfflineStudyView(session: $studySession)
+          }
+        }
+      }
+      .onChange(of: canOpenStudy) {
+        if !canOpenStudy {
+          showingStudy = false
+        }
+      }
       .onChange(of: model.isInGame) {
         if model.isInGame {
           showingSettings = false
@@ -71,6 +93,10 @@ struct ContentView: View {
       }
       .preferredColorScheme(preferredColorScheme)
     }
+  }
+
+  private var canOpenStudy: Bool {
+    !model.isConfigured && !model.isInGame
   }
 
   private var preferredColorScheme: ColorScheme? {

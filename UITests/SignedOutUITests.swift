@@ -34,6 +34,35 @@ final class SignedOutUITests: XCTestCase {
     XCTAssertFalse(app.buttons["Cancel"].exists)
   }
 
+  func testOfflineStudyImportsAndReplaysWhileSignedOut() {
+    let app = openHome()
+    app.buttons["Offline Study"].tap()
+    XCTAssertTrue(app.navigationBars["Offline Study"].waitForExistence(timeout: 5))
+    app.buttons["Import PGN"].tap()
+    let editor = app.textViews["study-pgn-input"]
+    XCTAssertTrue(editor.waitForExistence(timeout: 5))
+    editor.tap()
+    editor.typeText("1. e4 c5 *")
+    app.buttons["Load PGN"].tap()
+
+    let cursor = app.staticTexts["study-cursor"]
+    XCTAssertTrue(cursor.waitForExistence(timeout: 5))
+    XCTAssertEqual(cursor.label, "Starting position")
+    XCTAssertFalse(app.buttons["Previous move"].isEnabled)
+    app.buttons["Next move"].tap()
+    XCTAssertEqual(cursor.label, "1. e4")
+    app.buttons["Next move"].tap()
+    XCTAssertEqual(cursor.label, "1… c5")
+    XCTAssertTrue(app.buttons["Share selected PGN"].exists)
+    XCTAssertFalse(app.buttons["Next move"].isEnabled)
+
+    app.buttons["Done"].tap()
+    XCTAssertTrue(app.staticTexts["Sign in to play on Lichess"].waitForExistence(timeout: 5))
+    app.buttons["Offline Study"].tap()
+    XCTAssertTrue(cursor.waitForExistence(timeout: 5))
+    XCTAssertEqual(cursor.label, "1… c5")
+  }
+
   func testAccountAndSettingsShowSignedOutStateAfterRefresh() {
     let app = openHome()
     app.buttons["Refresh stream"].tap()
