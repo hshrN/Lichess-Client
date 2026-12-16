@@ -248,4 +248,27 @@ enum PGN1886Games {
     16.Bxh6 Nxh6 17.Rxh6 gxh6 18.Nxf6+ Kf7 19.Nxg4  1-0
     """,
   ]
+
+  static let finalPositions: [String] = [
+    "1r6/p7/2p4R/P1Pp1kp1/3P1bp1/2K5/4N1q1/5R2 w - - 2 47",
+    "8/p5pk/7p/5p1P/6b1/1PP1N3/3p1R1K/4r3 w - - 0 47",
+    "5rk1/8/4pRp1/3qN3/p1pPpP2/PrBbP3/1P3QK1/7R b - - 0 47",
+    "4b1k1/pq3pbp/4n1p1/8/2p5/2P3B1/PP2QPPP/1B4K1 w - - 2 40",
+    "4q2k/ppr1nrRp/4p3/1b1pPp2/3P1N2/2B1P2P/PP3Q1K/1B4R1 b - - 0 32",
+    "8/8/8/P2N4/6Pp/1P1p1k1K/8/8 b - - 1 61",
+    "6k1/pp2Bp2/2b3pp/8/2B2QP1/P5KP/1P6/6q1 w - - 3 36",
+    "4b1k1/pp5p/2pq2p1/3p1pn1/8/1P1B4/PNPP1PPP/5QK1 b - - 0 22",
+    "2r5/pp4pk/7p/5p2/3Pq3/2Q5/P2R1PPP/1r1N2K1 w - - 0 39",
+    "4r3/pp1b1pkp/2pp2p1/8/4P3/1P1B4/P1PP1KPP/4R3 w - - 4 22",
+    "r7/1pp2k1b/3b1p2/2p5/p1P5/1P2B3/P4PPP/3R2K1 w - - 0 43",
+    "8/p6p/P7/2p3P1/1P1p1k1P/3K4/6P1/8 b - - 0 44",
+    "5k2/4R2K/6P1/4bP2/8/8/8/8 b - - 0 86",
+    "3b4/3k1p2/8/3pB2p/3P4/3K2P1/5P2/8 w - - 2 49",
+    "8/5k2/5p2/8/R4PP1/6K1/pr6/8 b - f3 0 49",
+    "4Q3/5p1k/5P1p/4p1pP/p5P1/q4P2/5B2/5K2 b - - 1 49",
+    "8/1R3pp1/7p/8/5PPP/npk5/4K3/8 w - - 6 53",
+    "2r2bk1/3qnp2/1p6/p4PPQ/4p2P/P1B5/BP6/5RK1 b - - 0 40",
+    "1r2r1k1/5p1p/5b2/p1P2Q2/8/P1q2PP1/4p1BP/3R1R1K w - - 0 30",
+    "r6r/pppbbk1p/7p/3P4/6N1/3B1NP1/PPP3K1/R3Q3 b - - 0 19",
+  ]
 }

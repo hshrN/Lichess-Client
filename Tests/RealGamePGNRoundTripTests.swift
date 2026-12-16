@@ -26,6 +26,7 @@ final class RealGamePGNRoundTripTests: XCTestCase {
       XCTAssertEqual(movesAndResult(normal), reference, message)
       XCTAssertEqual(recorded.tree.current.ply, reference.count - 1, message)
       XCTAssertEqual(recorded.recordedResult, reference.last, message)
+      XCTAssertEqual(recorded.currentPosition.fen, PGN1886Games.finalPositions[index], message)
       XCTAssertFalse(export.contains("Fixture annotation"), message)
 
       if round == 13 {
