@@ -2,6 +2,8 @@ import ChessKit
 import Foundation
 
 struct OfflineStudy: Sendable {
+  static let maximumPGNBytes = 128 * 1024
+
   enum PGNError: Error, Equatable {
     case tooLarge
     case malformed
@@ -99,7 +101,7 @@ private enum StudyPGN {
   static let results: Set<String> = ["1-0", "0-1", "1/2-1/2", "*"]
 
   static func parse(_ input: String) throws -> (moves: [String], result: String) {
-    guard input.utf8.count <= 128 * 1024 else { throw Failure.tooLarge }
+    guard input.utf8.count <= OfflineStudy.maximumPGNBytes else { throw Failure.tooLarge }
     var header: String?
     var body = ""
     var inComment = false

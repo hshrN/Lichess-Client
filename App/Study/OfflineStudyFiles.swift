@@ -1,0 +1,96 @@
+import Foundation
+
+enum OfflineStudyFiles {
+  enum Failure: Error, Equatable {
+    case unsupportedType
+    case notRegularFile
+    case tooLarge
+    case invalidText
+  }
+
+  enum Format: Equatable, Sendable {
+    case selectedPGN
+    case fullStudy
+
+    init(fileExtension value: String) throws {
+      switch value.lowercased() {
+      case "pgn", "txt": self = .selectedPGN
+      case "json": self = .fullStudy
+      default: throw Failure.unsupportedType
+      }
+    }
+
+    var maximumFileBytes: Int {
+      switch self {
+      case .selectedPGN: 2 * OfflineStudy.maximumPGNBytes + 2
+      case .fullStudy: OfflineStudyArchive.maximumBytes
+      }
+    }
+  }
+
+  struct Import: Sendable {
+    let study: OfflineStudy
+    let format: Format
+
+    func applying(to current: OfflineStudy) -> OfflineStudy {
+      var imported = study
+      if format == .selectedPGN {
+        imported.tree.isFlipped = current.tree.isFlipped
+      }
+      return imported
+    }
+  }
+
+  static func export(_ study: OfflineStudy, format: Format) throws -> Data {
+    switch format {
+    case .selectedPGN:
+      return Data(try study.exportSelectedLine().utf8)
+    case .fullStudy:
+      return try OfflineStudyArchive.encode(study)
+    }
+  }
+
+  static func load(_ file: URL) throws -> Import {
+    guard file.isFileURL else { throw Failure.notRegularFile }
+    let format = try Format(fileExtension: file.pathExtension)
+    let info = try FileManager.default.attributesOfItem(atPath: file.path)
+    guard info[.type] as? FileAttributeType == .typeRegular else { throw Failure.notRegularFile }
+    let limit = format.maximumFileBytes
+    if let size = info[.size] as? NSNumber, size.int64Value > Int64(limit) {
+      throw Failure.tooLarge
+    }
+    let handle = try FileHandle(forReadingFrom: file)
+    defer { try? handle.close() }
+    var data = Data()
+    while let chunk = try handle.read(upToCount: min(8192, limit - data.count + 1)), !chunk.isEmpty {
+      data.append(chunk)
+      guard data.count <= limit else { throw Failure.tooLarge }
+    }
+    return try decode(data, format: format)
+  }
+
+  static func decode(_ data: Data, format: Format) throws -> Import {
+    guard data.count <= format.maximumFileBytes else { throw Failure.tooLarge }
+    switch format {
+    case .selectedPGN:
+      var study = try OfflineStudy(pgn: pgnText(data))
+      study.tree.rewind()
+      return Import(study: study, format: format)
+    case .fullStudy:
+      return Import(study: try OfflineStudyArchive.decode(data), format: format)
+    }
+  }
+
+  private static func pgnText(_ data: Data) throws -> String {
+    let text: String?
+    if data.starts(with: [0xFF, 0xFE]) {
+      text = String(data: data.dropFirst(2), encoding: .utf16LittleEndian)
+    } else if data.starts(with: [0xFE, 0xFF]) {
+      text = String(data: data.dropFirst(2), encoding: .utf16BigEndian)
+    } else {
+      text = String(data: data, encoding: .utf8)
+    }
+    guard let text, !text.utf8.contains(0) else { throw Failure.invalidText }
+    return text
+  }
+}
