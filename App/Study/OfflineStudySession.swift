@@ -67,6 +67,11 @@ struct OfflineStudySession {
     clearSelection()
   }
 
+  mutating func restore(_ savedStudy: OfflineStudy) {
+    study = savedStudy
+    clearSelection()
+  }
+
   mutating func reset() {
     let flipped = study.tree.isFlipped
     study = OfflineStudy()
