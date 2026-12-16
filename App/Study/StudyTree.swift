@@ -1,3 +1,19 @@
+struct StudyTreeArchive: Codable, Equatable, Sendable {
+  struct Entry: Codable, Equatable, Sendable {
+    var parent: Int?
+    var move: String?
+    var preferred: Int?
+  }
+
+  static let maximumNodes = 2048
+  static let maximumDepth = 1024
+
+  var entries: [Entry]
+  var cursor: Int
+  var recordedEnd: Int
+  var isFlipped: Bool
+}
+
 struct StudyTree<Position> {
   struct Node {
     let position: Position
@@ -12,25 +28,71 @@ struct StudyTree<Position> {
     case illegalMove(ply: Int)
     case tooManyPositions
     case lineTooLong
+    case invalidArchive
   }
 
-  private let advance: (Position, String) -> Position?
+  private let advance: @Sendable (Position, String) -> Position?
   private var nodes: [Node]
   private(set) var cursor = 0
   private(set) var recordedEnd = 0
   var isFlipped = false
 
-  init(start: Position, advance: @escaping (Position, String) -> Position?) {
+  init(start: Position, advance: @escaping @Sendable (Position, String) -> Position?) {
     self.advance = advance
     nodes = [Node(position: start, parent: nil, move: nil, ply: 0)]
   }
 
-  init(start: Position, recorded: [String], advance: @escaping (Position, String) -> Position?) throws {
+  init(start: Position, recorded: [String], advance: @escaping @Sendable (Position, String) -> Position?) throws {
     self.init(start: start, advance: advance)
     for move in recorded {
       try play(move)
     }
     recordedEnd = cursor
+  }
+
+  init(start: Position, archive: StudyTreeArchive, advance: @escaping @Sendable (Position, String) -> Position?) throws {
+    self.init(start: start, advance: advance)
+    let indices = archive.entries.indices
+    guard archive.entries.count <= StudyTreeArchive.maximumNodes,
+          indices.contains(archive.cursor), indices.contains(archive.recordedEnd),
+          let root = archive.entries.first, root.parent == nil, root.move == nil else {
+      throw StudyError.invalidArchive
+    }
+    nodes.reserveCapacity(archive.entries.count)
+    for id in indices.dropFirst() {
+      let entry = archive.entries[id]
+      guard let parent = entry.parent, nodes.indices.contains(parent),
+            id > archive.recordedEnd || parent == id - 1,
+            let move = entry.move,
+            nodes[parent].ply < StudyTreeArchive.maximumDepth,
+            !nodes[parent].children.contains(where: { nodes[$0].move == move }),
+            let position = advance(nodes[parent].position, move) else {
+        throw StudyError.invalidArchive
+      }
+      nodes.append(Node(position: position, parent: parent, move: move, ply: nodes[parent].ply + 1))
+      nodes[parent].children.append(id)
+    }
+    for id in indices {
+      let preferred = archive.entries[id].preferred
+      if let preferred {
+        guard nodes[id].children.contains(preferred) else { throw StudyError.invalidArchive }
+      } else if !nodes[id].children.isEmpty {
+        throw StudyError.invalidArchive
+      }
+      nodes[id].preferred = preferred
+    }
+    cursor = archive.cursor
+    recordedEnd = archive.recordedEnd
+    isFlipped = archive.isFlipped
+  }
+
+  var archive: StudyTreeArchive {
+    StudyTreeArchive(
+      entries: nodes.map { StudyTreeArchive.Entry(parent: $0.parent, move: $0.move, preferred: $0.preferred) },
+      cursor: cursor,
+      recordedEnd: recordedEnd,
+      isFlipped: isFlipped
+    )
   }
 
   var current: Node { nodes[cursor] }
@@ -61,9 +123,9 @@ struct StudyTree<Position> {
       visit(child)
       return
     }
-    guard count < 2048 else { throw StudyError.tooManyPositions }
+    guard count < StudyTreeArchive.maximumNodes else { throw StudyError.tooManyPositions }
     let ply = current.ply + 1
-    guard ply <= 1024 else { throw StudyError.lineTooLong }
+    guard ply <= StudyTreeArchive.maximumDepth else { throw StudyError.lineTooLong }
     guard let next = advance(current.position, move) else {
       throw StudyError.illegalMove(ply: ply)
     }
@@ -100,3 +162,6 @@ struct StudyTree<Position> {
     cursor = recordedEnd
   }
 }
+
+extension StudyTree.Node: Sendable where Position: Sendable {}
+extension StudyTree: Sendable where Position: Sendable {}

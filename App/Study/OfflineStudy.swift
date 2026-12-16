@@ -1,7 +1,7 @@
 import ChessKit
 import Foundation
 
-struct OfflineStudy {
+struct OfflineStudy: Sendable {
   enum PGNError: Error, Equatable {
     case tooLarge
     case malformed
@@ -11,7 +11,7 @@ struct OfflineStudy {
     case noMoves
   }
 
-  struct Snapshot {
+  struct Snapshot: Sendable {
     let position: Position
     let san: String?
     let terminalResult: String?
@@ -50,6 +50,20 @@ struct OfflineStudy {
     let parsed = try StudyPGN.parse(pgn)
     tree = try StudyTree(start: .start, recorded: parsed.moves) { $0.playing($1) }
     recordedResult = parsed.result
+  }
+
+  init(archive: StudyTreeArchive, recordedResult: String?) throws {
+    let restored = try StudyTree(start: Snapshot.start, archive: archive) { $0.playing($1) }
+    if let recordedResult {
+      guard restored.recordedEnd != 0, StudyPGN.results.contains(recordedResult) else {
+        throw PGNError.invalidResult
+      }
+      if let terminal = restored.node(at: restored.recordedEnd)?.position.terminalResult, terminal != recordedResult {
+        throw PGNError.invalidResult
+      }
+    }
+    tree = restored
+    self.recordedResult = recordedResult
   }
 
   func exportSelectedLine() throws -> String {
