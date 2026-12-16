@@ -113,7 +113,7 @@ final class StudyTreeTests: XCTestCase {
 
   func testEachPromotionSuffixKeepsItsOwnContinuation() throws {
     let choices = ["a7a8q", "a7a8r", "a7a8b", "a7a8n"]
-    var tree = try Tree(start: -1) { _, move in choices.firstIndex(of: move) }
+    var tree = Tree(start: -1) { _, move in choices.firstIndex(of: move) }
     for move in choices {
       try tree.play(move)
       tree.back()
@@ -128,7 +128,7 @@ final class StudyTreeTests: XCTestCase {
   }
 
   func testFullTreeStillAllowsNavigationAndEdgeReuse() throws {
-    var tree = try Tree(start: 0) { state, _ in state + 1 }
+    var tree = Tree(start: 0) { state, _ in state + 1 }
     for _ in 0..<1024 { try tree.play("a") }
     XCTAssertThrowsError(try tree.play("a")) {
       XCTAssertEqual($0 as? Tree.StudyError, .lineTooLong)

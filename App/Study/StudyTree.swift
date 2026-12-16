@@ -20,9 +20,13 @@ struct StudyTree<Position> {
   private(set) var recordedEnd = 0
   var isFlipped = false
 
-  init(start: Position, recorded: [String] = [], advance: @escaping (Position, String) -> Position?) throws {
+  init(start: Position, advance: @escaping (Position, String) -> Position?) {
     self.advance = advance
     nodes = [Node(position: start, parent: nil, move: nil, ply: 0)]
+  }
+
+  init(start: Position, recorded: [String], advance: @escaping (Position, String) -> Position?) throws {
+    self.init(start: start, advance: advance)
     for move in recorded {
       try play(move)
     }

@@ -36,7 +36,12 @@ struct OfflineStudy {
   let recordedResult: String?
   var currentPosition: Position { tree.current.position.position }
 
-  init(recorded: [String] = []) throws {
+  init() {
+    tree = StudyTree(start: .start) { $0.playing($1) }
+    recordedResult = nil
+  }
+
+  init(recorded: [String]) throws {
     tree = try StudyTree(start: .start, recorded: recorded) { $0.playing($1) }
     recordedResult = nil
   }
