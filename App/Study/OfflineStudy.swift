@@ -37,6 +37,7 @@ struct OfflineStudy: Sendable {
   var tree: StudyTree<Snapshot>
   let recordedResult: String?
   var currentPosition: Position { tree.current.position.position }
+  var drawClaims: OfflineDrawClaims { OfflineStudyRules.claimableDraws(in: tree) }
 
   init() {
     tree = StudyTree(start: .start) { $0.playing($1) }

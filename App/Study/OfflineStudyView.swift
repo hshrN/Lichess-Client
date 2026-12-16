@@ -144,10 +144,18 @@ struct OfflineStudyView: View {
   }
 
   private var historyControls: some View {
-    VStack(alignment: .leading, spacing: 8) {
+    let draw = session.study.drawClaims
+    return VStack(alignment: .leading, spacing: 8) {
       Text(session.line.first { $0.id == session.cursor }?.notation ?? "Starting position")
         .font(.headline)
         .accessibilityIdentifier("study-cursor")
+
+      if draw.threefold || draw.fiftyMove {
+        Text(draw.threefold && draw.fiftyMove ? "Draw claim available: threefold repetition or the 50-move rule." :
+          (draw.threefold ? "Draw claim available: threefold repetition." : "Draw claim available: 50-move rule."))
+          .font(.footnote)
+          .foregroundStyle(.secondary)
+      }
 
       HStack {
         Button("Start", systemImage: "backward.end") { session.visit(0) }
