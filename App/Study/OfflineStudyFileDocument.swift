@@ -11,8 +11,14 @@ struct OfflineStudyFileDocument: FileDocument {
   let data: Data
   let format: OfflineStudyFiles.Format
 
-  var contentType: UTType { format == .selectedPGN ? Self.pgnType : .json }
-  var filename: String { format == .selectedPGN ? "Lichess Study.pgn" : "Lichess Study.json" }
+  var contentType: UTType { format.isPGN ? Self.pgnType : .json }
+  var filename: String {
+    switch format {
+    case .selectedPGN: "Lichess Study.pgn"
+    case .fullPGN: "Lichess Full Study.pgn"
+    case .fullStudy: "Lichess Study.json"
+    }
+  }
 
   init(data: Data, format: OfflineStudyFiles.Format) {
     self.data = data

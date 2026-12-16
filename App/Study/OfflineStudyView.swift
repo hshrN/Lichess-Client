@@ -50,6 +50,7 @@ struct OfflineStudyView: View {
         Menu("Export Study File", systemImage: "square.and.arrow.up") {
           Button("Selected Line (PGN)") { exportFile(.selectedPGN) }
             .disabled(session.ply == 0)
+          Button("Whole Study (PGN)") { exportFile(.fullPGN) }
           Button("Whole Study (JSON)") { exportFile(.fullStudy) }
         }
         .disabled(!session.hasMoves)
@@ -294,6 +295,8 @@ struct OfflineStudyView: View {
           storageNotice = "This file is too large. The open study is unchanged."
         } else if error as? OfflineStudyArchive.Failure == .unsupportedVersion {
           storageNotice = "This file uses a newer study format. The open study is unchanged."
+        } else if let pgnError = error as? OfflineStudy.PGNError {
+          storageNotice = "\(pgnError.localizedDescription) The open study is unchanged."
         } else {
           storageNotice = "The study file could not be read. The open study and saved copy are unchanged."
         }
@@ -326,13 +329,8 @@ struct OfflineStudyView: View {
   }
 
   private func importMessage(_ error: Error) -> String {
-    switch error as? OfflineStudy.PGNError {
-    case .tooLarge: "This PGN is too large. Try a shorter single line."
-    case .unsupported: "Only games from the standard starting position can be imported."
-    case .invalidMove(let ply): "Half-move \(ply) is invalid. Check the notation and try again."
-    case .invalidResult: "Use a matching result at the end, or * for an unfinished line."
-    default: "This PGN couldn't be read. Paste one game and try again."
-    }
+    (error as? OfflineStudy.PGNError)?.localizedDescription
+      ?? "This PGN couldn't be read. Paste one game and try again."
   }
 
   private enum StudyConfirmation {

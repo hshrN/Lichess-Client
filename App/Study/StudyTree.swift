@@ -1,8 +1,24 @@
+enum StudyAnnotation: Codable, Equatable, Sendable {
+  case comment(String)
+  case nag(UInt8)
+
+  var isValid: Bool {
+    switch self {
+    case .comment(let text):
+      !text.utf8.contains(0) && !(text.contains("}") && text.contains(where: \.isNewline))
+    case .nag:
+      true
+    }
+  }
+}
+
 struct StudyTreeArchive: Codable, Equatable, Sendable {
   struct Entry: Codable, Equatable, Sendable {
     var parent: Int?
     var move: String?
     var preferred: Int?
+    var leading: [StudyAnnotation]? = nil
+    var trailing: [StudyAnnotation]? = nil
   }
 
   static let maximumNodes = 2048
@@ -22,6 +38,8 @@ struct StudyTree<Position> {
     let ply: Int
     fileprivate(set) var children: [Int] = []
     fileprivate(set) var preferred: Int?
+    fileprivate(set) var leading: [StudyAnnotation] = []
+    fileprivate(set) var trailing: [StudyAnnotation] = []
   }
 
   enum StudyError: Error, Equatable {
@@ -80,6 +98,8 @@ struct StudyTree<Position> {
         throw StudyError.invalidArchive
       }
       nodes[id].preferred = preferred
+      let entry = archive.entries[id]
+      try addAnnotations(entry.leading ?? [], entry.trailing ?? [], to: id)
     }
     cursor = archive.cursor
     recordedEnd = archive.recordedEnd
@@ -88,7 +108,12 @@ struct StudyTree<Position> {
 
   var archive: StudyTreeArchive {
     StudyTreeArchive(
-      entries: nodes.map { StudyTreeArchive.Entry(parent: $0.parent, move: $0.move, preferred: $0.preferred) },
+      entries: nodes.map {
+        StudyTreeArchive.Entry(
+          parent: $0.parent, move: $0.move, preferred: $0.preferred,
+          leading: $0.leading.isEmpty ? nil : $0.leading, trailing: $0.trailing.isEmpty ? nil : $0.trailing
+        )
+      },
       cursor: cursor,
       recordedEnd: recordedEnd,
       isFlipped: isFlipped
@@ -150,6 +175,37 @@ struct StudyTree<Position> {
       path.append(cursor)
     }
     return path
+  }
+
+  mutating func addAnnotations(_ leading: [StudyAnnotation], _ trailing: [StudyAnnotation], to id: Int) throws {
+    guard nodes.indices.contains(id), leading.allSatisfy({ if case .comment = $0 { true } else { false } }),
+          leading.allSatisfy(\.isValid), trailing.allSatisfy(\.isValid),
+          id != 0 || (leading.isEmpty && trailing.allSatisfy({ if case .comment = $0 { true } else { false } })) else {
+      throw StudyError.invalidArchive
+    }
+    nodes[id].leading += leading
+    nodes[id].trailing += trailing
+  }
+
+  var orderedPGNNodes: [Int] {
+    var ordered = [0]
+    var cursor = 0
+    while cursor < ordered.count {
+      ordered += nodes[ordered[cursor]].children
+      cursor += 1
+    }
+    return ordered
+  }
+
+  mutating func restorePGNNavigation(cursor: Int, end: Int, isFlipped: Bool, preferences: [Int: Int]) throws {
+    guard nodes.indices.contains(cursor), (0...recordedEnd).contains(end),
+          preferences.allSatisfy({ nodes.indices.contains($0.key) && nodes[$0.key].children.contains($0.value) }) else {
+      throw StudyError.invalidArchive
+    }
+    self.cursor = cursor
+    recordedEnd = end
+    self.isFlipped = isFlipped
+    preferences.forEach { nodes[$0.key].preferred = $0.value }
   }
 
   mutating func visit(_ id: Int) {

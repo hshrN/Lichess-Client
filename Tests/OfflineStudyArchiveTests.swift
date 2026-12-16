@@ -32,7 +32,7 @@ final class OfflineStudyArchiveTests: XCTestCase {
     XCTAssertEqual(try OfflineStudyArchive.encode(original), data)
   }
 
-  func testArchiveKeepsRootSelectionAndDoesNotExposeImportedMetadata() throws {
+  func testArchiveKeepsRootSelectionAndAnnotationsWithoutExposingPlayerMetadata() throws {
     var original = try OfflineStudy(pgn: "[White \"Example Player\"]\n1. d4 {Fixture note} Nf6 *")
     original.tree.rewind()
     let data = try OfflineStudyArchive.encode(original)
@@ -43,7 +43,7 @@ final class OfflineStudyArchiveTests: XCTestCase {
     XCTAssertEqual(opened.recordedResult, "*")
     let text = String(decoding: data, as: UTF8.self)
     XCTAssertFalse(text.contains("Example Player"))
-    XCTAssertFalse(text.contains("Fixture note"))
+    XCTAssertEqual(opened.tree.node(at: 1)?.trailing, [.comment("Fixture note")])
     XCTAssertFalse(text.contains("rnbqkbnr"))
   }
 

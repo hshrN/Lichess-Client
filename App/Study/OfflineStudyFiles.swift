@@ -10,6 +10,7 @@ enum OfflineStudyFiles {
 
   enum Format: Equatable, Sendable {
     case selectedPGN
+    case fullPGN
     case fullStudy
 
     init(fileExtension value: String) throws {
@@ -20,9 +21,11 @@ enum OfflineStudyFiles {
       }
     }
 
+    var isPGN: Bool { self != .fullStudy }
+
     var maximumFileBytes: Int {
       switch self {
-      case .selectedPGN: 2 * OfflineStudy.maximumPGNBytes + 2
+      case .selectedPGN, .fullPGN: 2 * OfflineStudy.maximumPGNBytes + 2
       case .fullStudy: OfflineStudyArchive.maximumBytes
       }
     }
@@ -45,6 +48,8 @@ enum OfflineStudyFiles {
     switch format {
     case .selectedPGN:
       return Data(try study.exportSelectedLine().utf8)
+    case .fullPGN:
+      return Data(try study.exportFullPGN().utf8)
     case .fullStudy:
       return try OfflineStudyArchive.encode(study)
     }
@@ -72,10 +77,13 @@ enum OfflineStudyFiles {
   static func decode(_ data: Data, format: Format) throws -> Import {
     guard data.count <= format.maximumFileBytes else { throw Failure.tooLarge }
     switch format {
-    case .selectedPGN:
+    case .selectedPGN, .fullPGN:
       var study = try OfflineStudy(pgn: pgnText(data))
+      if study.hasPGNNavigation {
+        return Import(study: study, format: .fullPGN)
+      }
       study.tree.rewind()
-      return Import(study: study, format: format)
+      return Import(study: study, format: .selectedPGN)
     case .fullStudy:
       return Import(study: try OfflineStudyArchive.decode(data), format: format)
     }

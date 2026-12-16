@@ -61,8 +61,10 @@ struct OfflineStudySession {
 
   mutating func replace(withPGN pgn: String) throws {
     var replacement = try OfflineStudy(pgn: pgn)
-    replacement.tree.isFlipped = study.tree.isFlipped
-    replacement.tree.rewind()
+    if !replacement.hasPGNNavigation {
+      replacement.tree.isFlipped = study.tree.isFlipped
+      replacement.tree.rewind()
+    }
     study = replacement
     clearSelection()
   }
