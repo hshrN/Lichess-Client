@@ -1,0 +1,15 @@
+/* Preview chrome only. Not part of the design. */
+html:not([data-bare]) body{display:flex;gap:28px;align-items:flex-start;justify-content:center;padding:28px;background:var(--c-bg);min-height:100%}
+html:not([data-bare]) .device{flex:none;border-radius:44px;box-shadow:0 0 0 10px #111,0 0 0 11px #333,0 30px 60px rgba(0,0,0,.25)}
+html[data-platform=android]:not([data-bare]) .device{border-radius:28px}
+html[data-bare] body{background:var(--c-bg)}
+.pv-panel{width:340px;flex:none;font:14px/1.45 var(--font);color:var(--c-ink);position:sticky;top:28px}
+.pv-panel h1{font:600 20px/1.2 var(--font);margin:6px 0 4px}
+.pv-panel .tier{display:inline-block;font:500 12px/1 var(--font);padding:5px 8px;border-radius:6px;background:var(--c-well);color:var(--c-ink2)}
+.pv-panel .tier.core{background:var(--c-wellAccent);color:var(--c-wellAccentInk)}
+.pv-panel h2{font:600 12px/1 var(--font);text-transform:uppercase;letter-spacing:.06em;color:var(--c-ink2);margin:18px 0 6px}
+.pv-panel ul{margin:0;padding-left:18px}.pv-panel code{font:12.5px/1.4 ui-monospace,Menlo,monospace}
+.pv-panel .bar{display:flex;gap:8px;flex-wrap:wrap}
+.pv-panel button,.pv-panel a.btn{all:unset;cursor:pointer;font:500 13px/1 var(--font);padding:8px 12px;border-radius:8px;background:var(--c-well);color:var(--c-ink)}
+.pv-panel a{color:var(--c-accent)}
+@media (max-width:820px){.pv-panel{display:none}}
