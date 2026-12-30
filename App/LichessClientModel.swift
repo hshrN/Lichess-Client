@@ -25,6 +25,10 @@ final class LichessClientModel {
   var isAuthenticating = false
   var authError: String?
   var challenges: [LichessChallenge] = []
+  enum FollowingAccess { case available, authorizing, needsSignIn }
+  private(set) var followingAccess = FollowingAccess.available
+  private var attemptedFollowUpgrade = false
+  private var sessionGeneration = UUID()
   var following: [LichessFollowedPlayer] = []
   var onlineBots: [LichessBotPlayer] = []
   var playerSearchText = ""
@@ -58,10 +62,17 @@ final class LichessClientModel {
   private var directChallengeTimeoutTask: Task<Void, Never>?
   private var eventStreamRunID = UUID()
   private var gameStreamRunID = UUID()
-  private let apiClient = LichessAPIClient()
+  private let apiClient: LichessAPIClient
+  private let authorize: @MainActor (Bool) async throws -> LichessOAuthSession
 
-  init() {
-    if let session = LichessAuthStore.loadSession() {
+  init(
+    apiClient: LichessAPIClient = LichessAPIClient(),
+    restoreSession: Bool = true,
+    authorize: @escaping @MainActor (Bool) async throws -> LichessOAuthSession = { try await LichessOAuth.signIn(includePuzzleScope: $0) }
+  ) {
+    self.apiClient = apiClient
+    self.authorize = authorize
+    if restoreSession, let session = LichessAuthStore.loadSession() {
       accessToken = session.accessToken
       accountUsername = session.username
       streamState = .connected
@@ -105,15 +116,29 @@ final class LichessClientModel {
   }
 
   func signIn() async {
+    await signIn(includePuzzleScope: false)
+  }
+
+  func signIn(includePuzzleScope: Bool) async {
+    await authenticate(includePuzzleScope: includePuzzleScope, forFollowUpgrade: false)
+  }
+
+  private func authenticate(includePuzzleScope: Bool, forFollowUpgrade: Bool) async {
     guard !isAuthenticating else {
       return
     }
 
+    let generation = sessionGeneration
     isAuthenticating = true
+    defer { isAuthenticating = false }
     authError = nil
 
     do {
-      let session = try await LichessOAuth.signIn()
+      let session = try await authorize(includePuzzleScope)
+      guard generation == sessionGeneration else { return }
+      sessionGeneration = UUID()
+      followingAccess = .available
+      if !forFollowUpgrade { attemptedFollowUpgrade = false }
       accessToken = session.accessToken
       accountUsername = session.username
       LichessAuthStore.saveSession(accessToken: session.accessToken, username: session.username)
@@ -124,17 +149,24 @@ final class LichessClientModel {
       )
       startEventStreamIfNeeded()
     } catch {
+      guard generation == sessionGeneration else { return }
+      if forFollowUpgrade {
+        followingAccess = .needsSignIn
+        return
+      }
       authError = error.localizedDescription
       events.insert(
         LichessEvent(title: "Sign-in failed", detail: error.localizedDescription, systemImage: "exclamationmark.triangle"),
         at: 0
       )
     }
-
-    isAuthenticating = false
   }
 
   func signOut() async {
+    sessionGeneration = UUID()
+    attemptedFollowUpgrade = false
+    followingAccess = .needsSignIn
+    following = []
     authError = nil
     let token = accessToken
 
@@ -147,6 +179,7 @@ final class LichessClientModel {
     }
 
     accessToken = ""
+    followingAccess = .available
     accountUsername = ""
     LichessAuthStore.clearSession()
     seekTask?.cancel()
@@ -289,8 +322,11 @@ final class LichessClientModel {
       return
     }
 
+    guard followingAccess == .available else { return }
+    let generation = sessionGeneration
     do {
       let data = try await apiClient.data(for: api.followingRequest())
+      guard generation == sessionGeneration else { return }
       var loadedPlayers: [LichessFollowedPlayer] = []
       for line in String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline) {
         let lineData = Data(line.utf8)
@@ -299,19 +335,78 @@ final class LichessClientModel {
         }
       }
 
-      if !loadedPlayers.isEmpty {
-        following = loadedPlayers
-      }
+      following = loadedPlayers
       events.insert(
         LichessEvent(title: "Following updated", detail: "\(following.count) players", systemImage: "person.2"),
         at: 0
       )
+    } catch LichessAPIError.http(statusCode: 403, body: _) {
+      guard generation == sessionGeneration, followingAccess == .available, !isAuthenticating else { return }
+      guard !attemptedFollowUpgrade else {
+        followingAccess = .needsSignIn
+        return
+      }
+      attemptedFollowUpgrade = true
+      followingAccess = .authorizing
+      await authenticate(includePuzzleScope: false, forFollowUpgrade: true)
     } catch {
+      guard generation == sessionGeneration else { return }
       events.insert(
         LichessEvent(title: "Following refresh failed", detail: error.localizedDescription, systemImage: "exclamationmark.triangle"),
         at: 0
       )
     }
+  }
+
+  func userStatuses(ids: [String]) async throws -> [LichessResponse.UserStatus] {
+    guard !ids.isEmpty else { return [] }
+    var result: [LichessResponse.UserStatus] = []
+    // The status endpoint accepts at most 100 IDs per request.
+    for start in stride(from: 0, to: ids.count, by: 100) {
+      let page = Array(ids[start..<min(start + 100, ids.count)])
+      let request = try api.usersStatusRequest(ids: page)
+      result += try await apiClient.decoded([LichessResponse.UserStatus].self, for: request)
+    }
+    return result
+  }
+
+  func setFollowing(_ following: Bool, username: String) async throws {
+    let request = try following ? api.followRequest(username: username) : api.unfollowRequest(username: username)
+    _ = try await apiClient.data(for: request)
+  }
+
+  func createOpenChallenge(preset: SeekPreset, name: String? = nil) async throws -> LichessResponse.OpenChallenge {
+    let request = try api.openChallengeRequest(preset: preset, name: name)
+    return try await apiClient.decoded(LichessResponse.OpenChallenge.self, for: request)
+  }
+
+  func challengeAI(level: Int, preset: SeekPreset) async throws -> LichessResponse.AIGame {
+    let request = try api.aiChallengeRequest(level: level, preset: preset)
+    return try await apiClient.decoded(LichessResponse.AIGame.self, for: request)
+  }
+
+  func playingGames() async throws -> [LichessResponse.Playing.Game] {
+    let response = try await apiClient.decoded(LichessResponse.Playing.self, for: api.accountPlayingRequest())
+    return response.nowPlaying
+  }
+
+  func recentGames(username: String, opponent: String? = nil, limit: Int = 1) async throws -> [LichessResponse.RecentGame] {
+    let request = try api.recentGamesRequest(username: username, opponent: opponent, limit: limit)
+    return try await apiClient.decodedLines(LichessResponse.RecentGame.self, for: request)
+  }
+
+  func crosstable(first: String, second: String) async throws -> LichessResponse.Crosstable {
+    let request = try api.crosstableRequest(first: first, second: second)
+    return try await apiClient.decoded(LichessResponse.Crosstable.self, for: request)
+  }
+
+  func dailyPuzzle() async throws -> LichessResponse.DailyPuzzle {
+    try await apiClient.decoded(LichessResponse.DailyPuzzle.self, for: api.dailyPuzzleRequest())
+  }
+
+  func puzzleDashboard(days: Int = 30) async throws -> LichessResponse.PuzzleDashboard {
+    let request = try api.puzzleDashboardRequest(days: days)
+    return try await apiClient.decoded(LichessResponse.PuzzleDashboard.self, for: request)
   }
 
   func selectSeekPreset(_ preset: SeekPreset) {

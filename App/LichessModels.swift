@@ -276,3 +276,96 @@ struct BoardSquare: Hashable {
     return "\(fileName)\(rank + 1)"
   }
 }
+
+// Finite REST responses. The board and event streams keep their own models.
+enum LichessResponse {
+  struct UserStatus: Decodable, Sendable {
+    let id: String
+    let name: String
+    let online: Bool?
+    let playing: Bool?
+    let playingId: String?
+  }
+
+  struct OpenChallenge: Decodable, Sendable {
+    let id: String
+    let url: URL
+    let urlWhite: URL
+    let urlBlack: URL
+  }
+
+  struct AIGame: Decodable, Sendable {
+    let id: String
+    let player: String?
+  }
+
+  struct Playing: Decodable, Sendable {
+    struct Game: Decodable, Sendable {
+      struct Opponent: Decodable, Sendable {
+        let id: String?
+        let username: String?
+        let rating: Int?
+        let ai: Int?
+      }
+
+      let gameId: String
+      let opponent: Opponent
+      let color: String
+      let isMyTurn: Bool
+      let secondsLeft: Int?
+    }
+
+    let nowPlaying: [Game]
+  }
+
+  struct RecentGame: Decodable, Sendable {
+    struct Player: Decodable, Sendable {
+      struct User: Decodable, Sendable { let id: String; let name: String }
+      let user: User?
+      let aiLevel: Int?
+    }
+    struct Players: Decodable, Sendable { let white: Player; let black: Player }
+    struct Clock: Decodable, Sendable { let initial: Int; let increment: Int }
+
+    let id: String
+    let players: Players
+    let status: String
+    let winner: String?
+    let rated: Bool
+    let clock: Clock?
+    let daysPerTurn: Int?
+  }
+
+  struct Crosstable: Decodable, Sendable {
+    let users: [String: Double]
+    let nbGames: Int
+  }
+
+  // Standalone daily training material; never used by an active game's board.
+  struct DailyPuzzle: Decodable, Sendable {
+    struct Game: Decodable, Sendable { let id: String; let pgn: String }
+    struct Puzzle: Decodable, Sendable {
+      let id: String
+      let rating: Int
+      let initialPly: Int
+      let solution: [String]
+      let themes: [String]
+    }
+    let game: Game
+    let puzzle: Puzzle
+  }
+
+  struct PuzzleDashboard: Decodable, Sendable {
+    struct Results: Decodable, Sendable {
+      let nb: Int
+      let firstWins: Int
+      let replayWins: Int
+      let performance: Int
+      let puzzleRatingAvg: Int
+    }
+    struct Theme: Decodable, Sendable { let theme: String; let results: Results }
+    let days: Int
+    let global: Results
+    let themes: [String: Theme]
+  }
+}

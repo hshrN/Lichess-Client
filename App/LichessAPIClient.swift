@@ -81,6 +81,18 @@ actor LichessAPIClient {
     }
   }
 
+  // Finite responses only. Decode after the existing FIFO/cooldown transport completes.
+  func decoded<Value: Decodable & Sendable>(_ type: Value.Type, for request: URLRequest) async throws -> Value {
+    let body = try await data(for: request)
+    return try JSONDecoder().decode(type, from: body)
+  }
+
+  func decodedLines<Value: Decodable & Sendable>(_ type: Value.Type, for request: URLRequest) async throws -> [Value] {
+    let body = try await data(for: request)
+    let decoder = JSONDecoder()
+    return try body.split(separator: 0x0A).map { try decoder.decode(type, from: Data($0)) }
+  }
+
   private func enqueue(_ request: QueuedRequest) {
     guard !Task.isCancelled else {
       request.continuation.resume(throwing: CancellationError())

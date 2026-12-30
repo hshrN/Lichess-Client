@@ -41,13 +41,14 @@ enum LichessOAuth {
   static let clientID = Bundle.main.bundleIdentifier ?? "app.bitrig.lichess-board"
   static let callbackScheme = Bundle.main.bundleIdentifier ?? "app.bitrig.lichess-board"
   static let redirectURI = "\(callbackScheme)://oauth-callback"
-  static let scopes = ["board:play", "challenge:read", "challenge:write"]
+  static let scopes = ["board:play", "challenge:read", "challenge:write", "follow:read", "follow:write"]
+  static let phaseTwoScopes = scopes + ["puzzle:read"]
 
-  static func signIn() async throws -> LichessOAuthSession {
+  static func signIn(includePuzzleScope: Bool = false) async throws -> LichessOAuthSession {
     let verifier = PKCE.codeVerifier()
     let challenge = PKCE.codeChallenge(for: verifier)
     let state = PKCE.state()
-    let authURL = try authorizeURL(codeChallenge: challenge, state: state)
+    let authURL = try authorizeURL(codeChallenge: challenge, state: state, includePuzzleScope: includePuzzleScope)
     let callbackURL = try await OAuthSessionRunner().authorize(with: authURL, callbackScheme: callbackScheme)
 
     let components = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false)
@@ -76,13 +77,13 @@ enum LichessOAuth {
     }
   }
 
-  private static func authorizeURL(codeChallenge: String, state: String) throws -> URL {
+  static func authorizeURL(codeChallenge: String, state: String, includePuzzleScope: Bool = false) throws -> URL {
     var components = URLComponents(url: host.appending(path: "/oauth"), resolvingAgainstBaseURL: false)
     components?.queryItems = [
       URLQueryItem(name: "response_type", value: "code"),
       URLQueryItem(name: "client_id", value: clientID),
       URLQueryItem(name: "redirect_uri", value: redirectURI),
-      URLQueryItem(name: "scope", value: scopes.joined(separator: " ")),
+      URLQueryItem(name: "scope", value: (includePuzzleScope ? phaseTwoScopes : scopes).joined(separator: " ")),
       URLQueryItem(name: "code_challenge", value: codeChallenge),
       URLQueryItem(name: "code_challenge_method", value: "S256"),
       URLQueryItem(name: "state", value: state)
