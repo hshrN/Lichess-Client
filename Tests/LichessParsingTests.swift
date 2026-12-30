@@ -219,4 +219,35 @@ final class LichessParsingTests: XCTestCase {
 
     XCTAssertNil(move)
   }
+
+  func testFriendsHomeAndChallengeWireShapes() throws {
+    func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
+      try JSONDecoder().decode(type, from: Data(json.utf8))
+    }
+    let statuses = try decode([LichessResponse.UserStatus].self,
+                              #"[{"id":"a","name":"A","online":true,"playingId":"game1"},{"id":"b","name":"B"}]"#)
+    XCTAssertEqual(statuses.first?.playingId, "game1")
+    XCTAssertNil(statuses.last?.online)
+    let playing = try decode(LichessResponse.Playing.self,
+      #"{"nowPlaying":[{"gameId":"abc","color":"black","isMyTurn":true,"opponent":{"id":null,"ai":3}}]}"#)
+    XCTAssertEqual(playing.nowPlaying.first?.opponent.ai, 3)
+    XCTAssertEqual(playing.nowPlaying.first?.isMyTurn, true)
+    let crosstable = try decode(LichessResponse.Crosstable.self, #"{"users":{"a":2.5,"b":0.5},"nbGames":3}"#)
+    XCTAssertEqual(crosstable.users["a"], 2.5)
+    let open = try decode(LichessResponse.OpenChallenge.self,
+      #"{"id":"123","url":"https://lichess.org/123","urlWhite":"https://lichess.org/w","urlBlack":"https://lichess.org/b"}"#)
+    XCTAssertEqual(open.url.path, "/123")
+    XCTAssertEqual(try decode(LichessResponse.AIGame.self, #"{"id":"ai-game","player":"white"}"#).id, "ai-game")
+  }
+
+  func testStandalonePuzzleAndDashboardDecodeWithoutLiveGameState() throws {
+    let daily = try JSONDecoder().decode(LichessResponse.DailyPuzzle.self, from: Data(
+      #"{"game":{"id":"g","pgn":"e4 e5"},"puzzle":{"id":"p","rating":1650,"initialPly":4,"solution":[],"themes":[]}}"#.utf8))
+    XCTAssertEqual(daily.puzzle.initialPly, 4)
+    let summary = #"{"nb":5,"firstWins":2,"replayWins":1,"performance":1400,"puzzleRatingAvg":1350}"#
+    let dashboard = try JSONDecoder().decode(LichessResponse.PuzzleDashboard.self, from: Data(
+      #"{"days":30,"global":\#(summary),"themes":{"fork":{"theme":"Fork","results":\#(summary)}}}"#.utf8))
+    XCTAssertEqual(dashboard.global.nb, 5)
+    XCTAssertEqual(dashboard.themes["fork"]?.results.firstWins, 2)
+  }
 }

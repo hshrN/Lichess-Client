@@ -25,9 +25,36 @@ final class LichessClientModel {
   var isAuthenticating = false
   var authError: String?
   var challenges: [LichessChallenge] = []
-  enum FollowingAccess { case available, authorizing, needsSignIn }
-  private(set) var followingAccess = FollowingAccess.available
-  private var attemptedFollowUpgrade = false
+  enum FollowingAccess: Equatable { case available, authorizing, needsSignIn }
+  // A replacement token may still lack follow:read. Only explicit sign-in
+  // starts a fresh consent cycle, never a second 403 or a cancelled prompt.
+  struct FollowConsent {
+    private(set) var access = FollowingAccess.available
+    private(set) var includesPuzzles = false
+    private var attempted = false
+
+    mutating func beginUpgrade() -> Bool {
+      guard access == .available else { return false }
+      guard !attempted else {
+        access = .needsSignIn
+        return false
+      }
+      attempted = true
+      access = .authorizing
+      return true
+    }
+
+    mutating func authorized(includePuzzles: Bool, forUpgrade: Bool) {
+      includesPuzzles = includePuzzles
+      access = .available
+      if !forUpgrade { attempted = false }
+    }
+
+    mutating func requireExplicitSignIn() { access = .needsSignIn }
+  }
+
+  private var followConsent = FollowConsent()
+  var followingAccess: FollowingAccess { followConsent.access }
   private var sessionGeneration = UUID()
   var following: [LichessFollowedPlayer] = []
   var onlineBots: [LichessBotPlayer] = []
@@ -136,9 +163,14 @@ final class LichessClientModel {
     do {
       let session = try await authorize(includePuzzleScope)
       guard generation == sessionGeneration else { return }
+      if forFollowUpgrade, session.username.caseInsensitiveCompare(accountUsername) != .orderedSame {
+        // Scope consent must not silently switch the player or their live game.
+        followConsent.requireExplicitSignIn()
+        return
+      }
+      let tokenChanged = !accessToken.isEmpty && session.accessToken != accessToken
       sessionGeneration = UUID()
-      followingAccess = .available
-      if !forFollowUpgrade { attemptedFollowUpgrade = false }
+      followConsent.authorized(includePuzzles: includePuzzleScope, forUpgrade: forFollowUpgrade)
       accessToken = session.accessToken
       accountUsername = session.username
       LichessAuthStore.saveSession(accessToken: session.accessToken, username: session.username)
@@ -147,11 +179,14 @@ final class LichessClientModel {
         LichessEvent(title: "Signed in", detail: session.username, systemImage: "person.crop.circle.badge.checkmark"),
         at: 0
       )
-      startEventStreamIfNeeded()
+      startEventStreamIfNeeded(forceRestart: tokenChanged)
+      if tokenChanged, gameStreamTask != nil, isInGame, activeGame.status == "started" {
+        startGameStream(gameID: activeGame.id)
+      }
     } catch {
       guard generation == sessionGeneration else { return }
       if forFollowUpgrade {
-        followingAccess = .needsSignIn
+        followConsent.requireExplicitSignIn()
         return
       }
       authError = error.localizedDescription
@@ -164,8 +199,7 @@ final class LichessClientModel {
 
   func signOut() async {
     sessionGeneration = UUID()
-    attemptedFollowUpgrade = false
-    followingAccess = .needsSignIn
+    followConsent.requireExplicitSignIn()
     following = []
     authError = nil
     let token = accessToken
@@ -179,7 +213,7 @@ final class LichessClientModel {
     }
 
     accessToken = ""
-    followingAccess = .available
+    followConsent = FollowConsent()
     accountUsername = ""
     LichessAuthStore.clearSession()
     seekTask?.cancel()
@@ -336,19 +370,30 @@ final class LichessClientModel {
       }
 
       following = loadedPlayers
+      // Keep the list if presence is temporarily unavailable. Only a 403 from
+      // /api/rel/following itself is a scope-upgrade signal.
+      if !loadedPlayers.isEmpty {
+        do {
+          let statuses = try await userStatuses(ids: loadedPlayers.map(\.id))
+          guard generation == sessionGeneration else { return }
+          var onlineByID: [String: Bool] = [:]
+          for status in statuses { onlineByID[status.id] = status.online ?? false }
+          for i in loadedPlayers.indices {
+            if let online = onlineByID[loadedPlayers[i].id] { loadedPlayers[i].online = online }
+          }
+          following = loadedPlayers
+        } catch {
+          guard generation == sessionGeneration else { return }
+        }
+      }
       events.insert(
         LichessEvent(title: "Following updated", detail: "\(following.count) players", systemImage: "person.2"),
         at: 0
       )
     } catch LichessAPIError.http(statusCode: 403, body: _) {
       guard generation == sessionGeneration, followingAccess == .available, !isAuthenticating else { return }
-      guard !attemptedFollowUpgrade else {
-        followingAccess = .needsSignIn
-        return
-      }
-      attemptedFollowUpgrade = true
-      followingAccess = .authorizing
-      await authenticate(includePuzzleScope: false, forFollowUpgrade: true)
+      guard followConsent.beginUpgrade() else { return }
+      await authenticate(includePuzzleScope: followConsent.includesPuzzles, forFollowUpgrade: true)
     } catch {
       guard generation == sessionGeneration else { return }
       events.insert(
@@ -361,17 +406,21 @@ final class LichessClientModel {
   func userStatuses(ids: [String]) async throws -> [LichessResponse.UserStatus] {
     guard !ids.isEmpty else { return [] }
     var result: [LichessResponse.UserStatus] = []
+    // Keep all pages bound to the account that requested them.
+    let source = api
+    let generation = sessionGeneration
     // The status endpoint accepts at most 100 IDs per request.
     for start in stride(from: 0, to: ids.count, by: 100) {
       let page = Array(ids[start..<min(start + 100, ids.count)])
-      let request = try api.usersStatusRequest(ids: page)
+      let request = try source.usersStatusRequest(ids: page)
       result += try await apiClient.decoded([LichessResponse.UserStatus].self, for: request)
+      guard generation == sessionGeneration else { throw CancellationError() }
     }
     return result
   }
 
   func setFollowing(_ following: Bool, username: String) async throws {
-    let request = try following ? api.followRequest(username: username) : api.unfollowRequest(username: username)
+    let request = following ? try api.followRequest(username: username) : try api.unfollowRequest(username: username)
     _ = try await apiClient.data(for: request)
   }
 

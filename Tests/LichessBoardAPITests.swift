@@ -152,6 +152,75 @@ final class LichessBoardAPITests: XCTestCase {
     XCTAssertEqual(cancel.value(forHTTPHeaderField: "Authorization"), "Bearer test-token")
   }
 
+  func testCoreAndPhaseTwoAuthorization() throws {
+    for phaseTwo in [false, true] {
+      let url = try LichessOAuth.authorizeURL(codeChallenge: "challenge", state: "nonce", includePuzzleScope: phaseTwo)
+      let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+      let values = Dictionary(uniqueKeysWithValues: query.map { ($0.name, $0.value ?? "") })
+      let core = ["board:play", "challenge:read", "challenge:write", "follow:read", "follow:write"]
+      XCTAssertEqual(values["scope"]?.components(separatedBy: " "), phaseTwo ? core + ["puzzle:read"] : core)
+      XCTAssertEqual(values["state"], "nonce")
+      XCTAssertEqual(values["code_challenge_method"], "S256")
+      XCTAssertEqual(values["code_challenge"], "challenge")
+    }
+  }
+
+  func testFiniteGETRequestsUseExpectedRoutesAndHeaders() throws {
+    let requests: [(URLRequest, String, String)] = [
+      (api.followingRequest(), "/api/rel/following", "application/x-ndjson"),
+      (try api.usersStatusRequest(ids: ["friend-1", "friend_2"]), "/api/users/status", "application/json"),
+      (api.accountPlayingRequest(), "/api/account/playing", "application/json"),
+      (try api.recentGamesRequest(username: "me"), "/api/games/user/me", "application/x-ndjson"),
+      (try api.crosstableRequest(first: "me", second: "friend"), "/api/crosstable/me/friend", "application/json"),
+      (api.dailyPuzzleRequest(), "/api/puzzle/daily", "application/json"),
+      (try api.puzzleDashboardRequest(days: 30), "/api/puzzle/dashboard/30", "application/json")
+    ]
+    for (request, path, accept) in requests {
+      XCTAssertEqual(request.url?.path, path)
+      XCTAssertEqual(request.httpMethod, "GET")
+      XCTAssertEqual(request.url?.host, "lichess.org")
+      XCTAssertEqual(request.value(forHTTPHeaderField: "Accept"), accept)
+      XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer test-token")
+      XCTAssertNil(request.httpBody)
+    }
+    func query(_ request: URLRequest) throws -> [String: String] {
+      let url = try XCTUnwrap(request.url)
+      let items = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+      return Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0.value ?? "") })
+    }
+    XCTAssertEqual(try query(api.usersStatusRequest(ids: ["friend-1", "friend_2"])),
+                   ["ids": "friend-1,friend_2", "withGameIds": "true"])
+    XCTAssertThrowsError(try api.usersStatusRequest(ids: Array(repeating: "someone", count: 101)))
+    XCTAssertThrowsError(try api.crosstableRequest(first: "me", second: "../someone"))
+    XCTAssertThrowsError(try api.puzzleDashboardRequest(days: 0))
+    let recent = try query(api.recentGamesRequest(username: "me", opponent: "friend", limit: 3))
+    XCTAssertEqual(recent, ["max": "3", "vs": "friend", "moves": "false", "ongoing": "false"])
+    XCTAssertEqual(try query(api.recentGamesRequest(username: "me"))["max"], "1")
+    XCTAssertEqual(try query(api.recentGamesRequest(username: "me", limit: 1000))["max"], "100")
+  }
+
+  func testSocialAndChallengeWritesAreFiniteAuthenticatedPosts() throws {
+    let preset = SeekPreset(title: "Rapid", time: 15, increment: 10, days: nil, rated: true, color: .black)
+    let invite = try api.openChallengeRequest(preset: preset, name: "A+B & C")
+    let ai = try api.aiChallengeRequest(level: 3, preset: preset)
+    let posts = [(try api.followRequest(username: "friend"), "/api/rel/follow/friend"),
+                 (try api.unfollowRequest(username: "friend"), "/api/rel/unfollow/friend"),
+                 (invite, "/api/challenge/open"), (ai, "/api/challenge/ai")]
+    for (request, path) in posts {
+      XCTAssertEqual(request.httpMethod, "POST")
+      XCTAssertEqual(request.url?.path, path)
+      XCTAssertEqual(request.value(forHTTPHeaderField: "Accept"), "application/json")
+      XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer test-token")
+    }
+    XCTAssertEqual(try formBody(from: invite),
+                   ["clock.limit": "900", "clock.increment": "10", "rated": "false", "name": "A+B & C"])
+    XCTAssertTrue(String(decoding: try XCTUnwrap(invite.httpBody), as: UTF8.self).contains("%2B"))
+    XCTAssertEqual(try formBody(from: ai),
+                   ["level": "3", "color": "black", "clock.limit": "900", "clock.increment": "10"])
+    XCTAssertEqual(invite.value(forHTTPHeaderField: "Content-Type"), "application/x-www-form-urlencoded")
+    XCTAssertThrowsError(try api.aiChallengeRequest(level: 9, preset: preset))
+  }
+
   private func formBody(from request: URLRequest) throws -> [String: String] {
     let data = try XCTUnwrap(request.httpBody)
     let query = String(decoding: data, as: UTF8.self)

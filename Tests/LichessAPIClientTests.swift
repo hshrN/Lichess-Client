@@ -83,7 +83,6 @@ final class LichessAPIClientTests: XCTestCase {
 
     let client = LichessAPIClient(
       session: URLSession(configuration: configuration),
-      cooldown: 0.25,
       sleeper: { duration in
         lock.lock()
         cooldowns.append(duration)
@@ -95,8 +94,24 @@ final class LichessAPIClientTests: XCTestCase {
 
     XCTAssertEqual(data, Data("ok".utf8))
     lock.lock()
-    XCTAssertEqual(cooldowns, [0.25])
+    XCTAssertEqual(cooldowns, [60])
     lock.unlock()
+  }
+
+  func testFiniteNDJSONReturnsTypedRowsInOrderAndEmptyMeansNoResults() async throws {
+    let api = LichessBoardAPI(accessToken: "test")
+    let request = try api.recentGamesRequest(username: "me", limit: 3)
+    let client = LichessAPIClient(session: URLSession(configuration: configuration))
+    let row = #"{"id":"game1","players":{"white":{},"black":{}},"rated":false,"status":"draw"}"#
+    StubURLProtocol.handler = { req in
+      (Self.response(for: req, statusCode: 200),
+       Data((row + "\r\n" + row.replacingOccurrences(of: "game1", with: "game2") + "\n").utf8))
+    }
+    let games = try await client.decodedLines(LichessResponse.RecentGame.self, for: request)
+    XCTAssertEqual(games.map(\.id), ["game1", "game2"])
+    StubURLProtocol.handler = { req in (Self.response(for: req, statusCode: 200), Data()) }
+    let empty = try await client.decodedLines(LichessResponse.RecentGame.self, for: request)
+    XCTAssertTrue(empty.isEmpty)
   }
 
   func testTwo429ResponsesThrowRateLimited() async throws {

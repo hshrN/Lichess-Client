@@ -90,7 +90,7 @@ actor LichessAPIClient {
   func decodedLines<Value: Decodable & Sendable>(_ type: Value.Type, for request: URLRequest) async throws -> [Value] {
     let body = try await data(for: request)
     let decoder = JSONDecoder()
-    return try body.split(separator: 0x0A).map { try decoder.decode(type, from: Data($0)) }
+    return try body.split(separator: UInt8(0x0A)).map { try decoder.decode(type, from: Data($0)) }
   }
 
   private func enqueue(_ request: QueuedRequest) {
