@@ -39,6 +39,8 @@ From the repository root:
 python3 Tests/check_theme_tokens_parity.py
 ```
 
+A parity mismatch exits 1 and prints a unified diff to stderr: removed lines are the current Swift source, added lines the expected declarations. Invalid JSON, token shape, or a reference mismatch also exits 1; `--emit` does not bypass fixture checks. Run the offline regression suite with `python3 -m unittest discover -s Tests -p 'test_*.py'`.
+
 For an explicitly approved token revision, review the new design first, update the pin, blob and fixture together, then regenerate with `python3 Tests/check_theme_tokens_parity.py --emit > App/Theme/TactileTokens.swift`. Type and animation adapters are hand-written in `TactileValues.swift`. The design experiments are not app source.
 
 ## About and open-source credits
