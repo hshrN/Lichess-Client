@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Progress maps</title>
+<link rel="stylesheet" href="../kit/font.css">
+<link rel="stylesheet" href="../kit/tokens.css">
+<script src="../kit/chess.js"></script>
+<script src="../kit/kit.js"></script>
+<style>
+  .pcard { position: absolute; left: 16px; right: 16px; padding: 16px; }
+  .ttl { display: flex; align-items: baseline; justify-content: space-between; }
+  .ttl b { font-size: 17px; font-weight: 600; letter-spacing: -0.01em; }
+  .sample { font-size: 11px; height: 22px; padding: 0 8px; }
+  .tree .n { display: flex; align-items: center; gap: 10px; height: 46px; font-size: 15px; }
+  .tree .n + .n { border-top: 1px solid var(--line); }
+  .tree .n .nm { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tree .n .g { width: 30px; text-align: right; color: var(--ink2); font-size: 13px; font-feature-settings: 'tnum'; }
+  .sc { width: 58px; height: 10px; border-radius: 5px; position: relative; flex: none; }
+  .sc i { position: absolute; left: 2px; top: 2px; bottom: 2px; border-radius: 3px; }
+  .pct { width: 38px; text-align: right; font-size: 14px; font-feature-settings: 'tnum'; font-weight: 500; }
+  .weak { color: var(--warn-ink); }
+  .legend { display: flex; gap: 16px; font-size: 13px; color: var(--ink2); align-items: center; }
+  .legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+  .chip { display: inline-flex; align-items: center; height: 30px; padding: 0 12px; border-radius: 15px; font-size: 13px; }
+</style>
+</head>
+<body>
+<script>
+// SAMPLE DATA. In the app: tactics from GET /api/puzzle/dashboard/30 (themes with wins/attempts),
+// openings from your own games (GET /api/games/user/{me}?opening=true) grouped by opening.
+const THEMES = [['Forks', .72, .64], ['Pins', .58, .55], ['Back rank', .81, .70], ['Discovered', .44, .47], ['Endgames', .39, .31], ['Mate in 2', .66, .60], ['Hanging', .77, .73], ['Skewers', .52, .41]];
+const OPEN_W = [
+  { d: 0, nm: '1. e4', g: 64, s: .53 },
+  { d: 1, nm: '1…e5 Italian Game', g: 21, s: .62 },
+  { d: 1, nm: '1…c5 Sicilian, Open', g: 18, s: .36, weak: true },
+  { d: 2, nm: 'Najdorf, 6. Be3', g: 9, s: .28, weak: true },
+  { d: 2, nm: 'Classical, 6. Be3', g: 5, s: .50 },
+  { d: 1, nm: '1…e6 French', g: 11, s: .55 },
+  { d: 1, nm: '1…c6 Caro-Kann', g: 8, s: .44 },
+];
+
+function radar(size, o = {}) {
+  const n = THEMES.length, cx = size / 2, cy = size / 2, r = size * (o.r || 0.34);
+  const pt = (i, v) => { const a = -Math.PI / 2 + i * 2 * Math.PI / n; return [cx + Math.cos(a) * r * v, cy + Math.sin(a) * r * v]; };
+  const poly = (k) => THEMES.map((t, i) => pt(i, t[k]).map((x) => x.toFixed(1)).join(',')).join(' ');
+  let g = '';
+  for (const lv of [0.25, 0.5, 0.75, 1]) g += `<polygon points="${THEMES.map((t, i) => pt(i, lv).join(',')).join(' ')}" fill="none" stroke="var(--line)" stroke-width="1"/>`;
+  THEMES.forEach((t, i) => { const [x, y] = pt(i, 1); g += `<line x1="${cx}" y1="${cy}" x2="${x}" y2="${y}" stroke="var(--line)"/>`; });
+  g += `<polygon points="${poly(2)}" fill="none" stroke="var(--ink3)" stroke-width="1.5" stroke-dasharray="4 4"/>`;
+  g += `<polygon points="${poly(1)}" fill="color-mix(in srgb, var(--pkey-face) 22%, transparent)" stroke="var(--pkey-face)" stroke-width="2" stroke-linejoin="round"/>`;
+  THEMES.forEach((t, i) => { const [x, y] = pt(i, t[1]); g += `<circle cx="${x}" cy="${y}" r="${o.sel === i ? 6 : 3.5}" fill="${o.sel === i ? 'var(--pkey-face)' : 'var(--sheet)'}" stroke="var(--pkey-face)" stroke-width="2"/>`; });
+  if (o.labels !== false) THEMES.forEach((t, i) => {
+    const [x, y] = pt(i, 1.14); const anchor = Math.abs(x - cx) < 4 ? 'middle' : x < cx ? 'end' : 'start';
+    g += `<text x="${x}" y="${y + 4}" text-anchor="${anchor}" font-size="12.5" font-family="Geist, system-ui" fill="${o.sel === i ? 'var(--accent)' : t[1] < .5 ? 'var(--warn-ink)' : 'var(--ink2)'}" font-weight="${o.sel === i || t[1] < .5 ? 600 : 400}">${t[0]}</text>`;
+  });
+  return `<svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" role="img" aria-label="Tactics web">${g}</svg>`;
+}
+
+function tree(rows, o = {}) {
+  return `<div class="tree"><div class="n" style="height:26px;font-size:12px;color:var(--ink2)"><span class="nm">${o.head || 'Line'}</span><span class="g" style="font-size:12px">Games</span><span style="width:58px"></span><span class="pct" style="font-size:12px;font-weight:400">Score</span></div>${rows.map((r) => `<div class="n" ${o.sel && r.weak && r.d === 2 ? 'style="background:var(--warn-well);margin:0 -16px;padding:0 16px"' : ''}>
+    <span class="nm" style="padding-left:${r.d * 14}px;${r.d === 0 ? 'font-weight:600' : ''}">${r.d ? '<span class="ink3">└ </span>' : ''}${r.nm}</span>
+    <span class="g">${r.g}</span>
+    <span class="sc well on-sheet"><i style="width:calc(${r.s} * (100% - 4px));background:${r.weak ? 'var(--warn)' : 'var(--pkey-face)'}"></i></span>
+    <span class="pct ${r.weak ? 'weak' : ''}">${Math.round(r.s * 100)}%</span></div>`).join('')}</div>`;
+}
+
+function spark(w, h) {
+  const pts = [1662, 1670, 1665, 1681, 1676, 1690, 1684, 1679, 1688, 1695, 1691, 1702, 1697, 1705, 1702];
+  const min = 1650, max = 1715, sx = w / (pts.length - 1);
+  const d = pts.map((p, i) => `${i ? 'L' : 'M'}${(i * sx).toFixed(1)},${(h - (p - min) / (max - min) * h).toFixed(1)}`).join(' ');
+  return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" style="overflow:visible"><path d="${d}" fill="none" stroke="var(--pkey-face)" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/><circle cx="${w}" cy="${(h - (1702 - min) / (max - min) * h).toFixed(1)}" r="4" fill="var(--pkey-face)"/></svg>`;
+}
+
+function header(phone, title, sub, back) {
+  phone.append(LX.el(`<div class="abs" style="left:0;right:0;top:${LX.TOP}px;height:46px;display:flex;align-items:center;justify-content:center">
+    ${back ? `<button class="iconbtn" aria-label="Back" style="position:absolute;left:8px;top:1px">${LX.icon('back', 22, 1.8)}</button>` : ''}
+    <div style="text-align:center"><div class="title">${title}</div>${sub ? `<div class="sub">${sub}</div>` : ''}</div></div>`));
+}
+
+LX.viewer({
+  num: 'Experiment 09', title: 'Progress maps',
+  intro: 'Progress shown as two maps instead of a score: a tactics web of the puzzle themes you win and lose, and an opening map of the lines you actually reach, scored from your own games. Each map ends in one thing to do next. All numbers here are sample data.',
+  scenes: [
+    { id: 'overview', label: 'Progress', note: 'One screen, reached from your name on Home. Rating line first, then the two maps as cards. Each card names one weak spot in plain words.',
+      render(phone) {
+        header(phone, 'Progress', 'Rapid · last 30 days', true);
+        phone.append(LX.el(`<div class="pcard card" style="top:112px;padding-bottom:14px">
+          <div class="ttl"><b>Rapid rating</b><span class="tag well sample">sample data</span></div>
+          <div style="display:flex;align-items:flex-end;justify-content:space-between;margin-top:10px">
+            <div><div style="font-size:34px;font-weight:600;letter-spacing:-0.03em" class="tnum">1702</div><div class="sub" style="margin-top:2px"><span style="color:var(--good);font-weight:500">+40</span> in 30 days · 38 games</div></div>
+            <div style="margin-bottom:8px">${spark(150, 44)}</div></div></div>`));
+        phone.append(LX.el(`<div class="pcard card" style="top:268px;display:flex;gap:12px;align-items:center">
+          <div style="margin:-10px -6px -10px -10px">${radar(170, { labels: false })}</div>
+          <div style="flex:1"><b style="font-size:17px;font-weight:600">Tactics web</b><div class="sub" style="margin-top:6px;line-height:1.45">Strong on back-rank and hanging pieces. <span class="weak" style="font-weight:500">Endgames and discovered attacks</span> are where puzzles go wrong.</div>
+          <div style="margin-top:10px;color:var(--accent);font-weight:500;font-size:14px">Open the web ›</div></div></div>`));
+        phone.append(LX.el(`<div class="pcard card" style="top:470px">
+          <div class="ttl"><b>Opening map</b><span class="sub">as white</span></div>
+          <div style="margin-top:6px">${tree(OPEN_W.slice(0, 4))}</div>
+          <div style="margin-top:8px;color:var(--accent);font-weight:500;font-size:14px">Open the map ›</div></div>`));
+      } },
+    { id: 'web', label: 'Tactics web', note: 'Eight themes from the Lichess puzzle dashboard, the solid shape is the last 30 days and the dashed line the 30 before. Weak themes are named in red. Tapping one selects it and offers a run of puzzles on that theme.',
+      render(phone) {
+        header(phone, 'Tactics web', 'Puzzles · last 30 days', true);
+        phone.append(LX.el(`<div class="abs" style="left:0;right:0;top:118px;display:flex;justify-content:center">${radar(380, { sel: 4, r: 0.29 })}</div>`));
+        phone.append(LX.el(`<div class="abs legend" style="left:24px;right:24px;top:494px;justify-content:center"><span><i style="background:var(--pkey-face)"></i>Last 30 days</span><span><i style="border:1.5px dashed var(--ink3);box-sizing:border-box"></i>30 days before</span><span class="tag well sample">sample data</span></div>`));
+        phone.append(LX.el(`<div class="pcard card" style="top:548px"><div class="ttl"><b>Endgames</b><span class="sub tnum">39% of 46 puzzles</span></div>
+          <div class="sub" style="margin-top:6px;line-height:1.45">Up from 31%. Most misses are king and pawn endings where the king should move first.</div></div>`));
+        phone.append(LX.el(`<div class="abs" style="left:16px;right:16px;bottom:44px;display:flex"><button class="key primary" style="flex:1;height:60px">${LX.icon('puzzle', 19, 1.8)}Ten endgame puzzles</button></div>`));
+      } },
+    { id: 'openings', label: 'Opening map', note: 'Your own games grouped by the lines you reach, with games played and your score. The line you lose most stands out in red; tapping it opens the position where your games turn.',
+      render(phone) {
+        header(phone, 'Opening map', 'Rapid · 64 games as white', true);
+        phone.append(LX.el(`<div class="abs" style="left:20px;right:20px;top:114px;display:flex;justify-content:center">${LX.seg(['As white', 'As black'], 'As white', 'Colour')}</div>`));
+        phone.append(LX.el(`<div class="pcard card" style="top:166px">${tree(OPEN_W, { sel: true })}<div style="margin-top:6px"><span class="tag well sample">sample data</span></div></div>`));
+        phone.append(LX.el(`<div class="pcard well" style="top:530px;border-radius:16px"><div style="display:flex;gap:10px;align-items:flex-start"><span style="color:var(--warn-ink);margin-top:1px">${LX.icon('target', 20, 1.8)}</span>
+          <div><div style="font-weight:600">Najdorf with 6. Be3: 9 games, 28%</div><div class="sub" style="margin-top:4px;line-height:1.45">Your games there usually turn after 6…e5. Look at that position, or practise it against Maia.</div></div></div></div>`));
+        phone.append(LX.el(`<div class="abs" style="left:16px;right:16px;bottom:44px;display:flex;gap:10px"><button class="key" style="flex:1;height:60px">Show position</button><button class="key primary" style="flex:1;height:60px">Practise it</button></div>`));
+      } },
+    { id: 'turn', label: 'Where games turn', note: 'The position after 6…e5 in your Najdorf games, with the moves you chose here and how each went. One board, one list, no engine bars.',
+      render(phone) {
+        const c = LX.chessAfter(['e4', 'c5', 'Nf3', 'd6', 'd4', 'cxd4', 'Nxd4', 'Nf6', 'Nc3', 'a6', 'Be3', 'e5']);
+        header(phone, 'Najdorf, 6. Be3 e5', 'Your 9 games from here', true);
+        const b = new LX.Board(phone, { size: 374, fen: c.fen() }); Object.assign(b.el.style, { position: 'absolute', left: '8px', top: '112px' }); b.mark({ last: ['e7', 'e5'] });
+        const col = getComputedStyle(document.documentElement).getPropertyValue('--pkey-face').trim();
+        b.arrows([{ from: 'd4', to: 'b3', color: col }, { from: 'd4', to: 'f3', color: col, opacity: .55 }, { from: 'd4', to: 'f5', color: col, opacity: .4 }]);
+        phone.append(LX.el(`<div class="pcard card" style="top:512px">${tree([
+          { d: 0, nm: '7. Nb3', g: 5, s: .40 }, { d: 0, nm: '7. Nf3', g: 3, s: .17, weak: true }, { d: 0, nm: '7. Nf5', g: 1, s: 0, weak: true }], { head: 'Your move here' })}
+          <div class="sub" style="margin-top:8px">Score is your result from each move. <span class="tag well sample" style="vertical-align:middle">sample data</span></div></div>`));
+      } },
+  ],
+});
+</script>
+</body>
+</html>

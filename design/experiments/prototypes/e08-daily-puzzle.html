@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Daily puzzle and quiet streak</title>
+<link rel="stylesheet" href="../kit/font.css">
+<link rel="stylesheet" href="../kit/tokens.css">
+<script src="../kit/chess.js"></script>
+<script src="../kit/kit.js"></script>
+<script src="../kit/home.js"></script>
+<style>
+  .ptag { height: 34px; padding: 0 12px 0 10px; border-radius: 17px; display: flex; align-items: center; gap: 7px; font-size: 15px; font-weight: 500; position: relative; }
+  .ptag .nd { position: absolute; right: -1px; top: -1px; width: 10px; height: 10px; border-radius: 50%; background: var(--pkey-face); box-shadow: 0 0 0 2.5px var(--bg); }
+  .week { display: grid; grid-template-columns: repeat(7, 1fr); gap: 8px; text-align: center; }
+  .week .d { font-size: 12px; color: var(--ink2); margin-bottom: 8px; }
+  .week .c { width: 38px; height: 38px; margin: 0 auto; border-radius: 12px; display: flex; align-items: center; justify-content: center; }
+  .week .c.done { background: var(--pkey-face); color: var(--on-accent); box-shadow: inset 0 1px 0 var(--pkey-hl), 0 0 0 1px var(--pkey-ring), 0 3px 0 0 var(--pkey-side); }
+  .week .c.rest { color: var(--ink2); font-size: 12px; }
+  .week .c.today { box-shadow: inset 0 3px 7px var(--well-shade), inset 0 0 0 2px var(--accent); }
+  .tog { display: flex; align-items: center; gap: 12px; padding: 14px 0; }
+  .tog + .tog { border-top: 1px solid var(--line); }
+  .sw { width: 50px; height: 30px; border-radius: 15px; position: relative; flex: none; }
+  .sw i { position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 50%; background: var(--key-face); box-shadow: 0 0 0 1px var(--key-ring), 0 2px 0 0 var(--key-side); }
+  .sw.on { background: var(--pkey-face); } .sw.on i { left: 23px; }
+  .prompt { position: absolute; left: 20px; right: 20px; top: 590px; display: flex; align-items: center; gap: 12px; }
+</style>
+</head>
+<body>
+<script>
+const FEN = '6k1/pp3ppp/8/1b6/3q4/1r6/PP2QPPP/4R1K1 w - - 0 1';
+const SOLUTION = ['Qe8+', 'Bxe8', 'Rxe8#'];
+const DAYS = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+
+function puzzleTag(o = {}) {
+  return `<span class="ptag well ${o.solved ? '' : 'accent'}" aria-label="Daily puzzle${o.solved ? ', solved' : ''}, streak ${o.days} days">${LX.icon('puzzle', 17, 1.7)}<span class="tnum">${o.days}</span>${o.solved ? '' : '<span class="nd"></span>'}</span>`;
+}
+function week(state) {
+  // state per day: 'done' | 'rest' | 'today' | 'todaydone' | ''
+  return `<div class="week">${DAYS.map((d, i) => `<div><div class="d">${d}</div><div class="c ${state[i] === 'todaydone' ? 'done' : state[i]}" ${state[i] === 'todaydone' ? 'style="outline:2px solid var(--accent);outline-offset:2px"' : ''}>${state[i] === 'done' || state[i] === 'todaydone' ? LX.icon('check', 18, 2.2) : state[i] === 'rest' ? 'rest' : ''}</div></div>`).join('')}</div>`;
+}
+
+function puzzleScreen(phone, o = {}) {
+  const c = new Chess(FEN); (o.moves || []).forEach((m) => c.move(m));
+  const R = LX.game(phone, { chess: c, mark: !!(o.moves && o.moves.length), title: 'Daily puzzle', subtitle: 'Wednesday, December 30', strip: false, opp: null, me: null, boardY: 150,
+    bar: [['target', 'Hint'], ['eye', 'Solution'], ['fwd', 'Skip today']] });
+  phone.append(LX.el(`<div class="abs" style="left:20px;right:20px;top:104px;display:flex;align-items:center;justify-content:center;gap:8px" class="sub"><span style="width:14px;height:14px;border-radius:50%;background:#fff;box-shadow:inset 0 0 0 1.5px var(--ink3)"></span><span class="sub" style="font-size:14px">White to move and win · 2 moves</span></div>`));
+  const p = LX.el(`<div class="prompt">${o.prompt || ''}</div>`); phone.append(p);
+  return { c, R, p };
+}
+
+LX.viewer({
+  num: 'Experiment 08', title: 'Daily puzzle and quiet streak',
+  intro: 'One puzzle a day, marked by a small tag on Home rather than a banner. Solving it adds a day to a streak that forgives one rest day a week and never nags. No points, no levels, no flames.',
+  scenes: [
+    { id: 'play', label: 'Solve it', note: 'Find the win for white. A wrong move springs back with a soft bump and costs nothing. Hint lights the piece to move.',
+      render(phone, ctx) {
+        const { c, R, p } = puzzleScreen(phone);
+        p.innerHTML = `<span class="sub" style="font-size:15px">Your move. Take your time; there is no clock.</span>`;
+        if (ctx.still) return;
+        let step = 0; const t0 = performance.now();
+        const [hint, sol] = R.bar.querySelectorAll('button');
+        hint.onclick = () => { const m = c.move(SOLUTION[step]); c.undo(); R.board.mark({ ...(R.board.state || {}), sel: m.from }); p.innerHTML = `<span class="sub" style="font-size:15px">Look at the ${LX.NAMES[m.piece]}.</span>`; };
+        sol.onclick = () => { const col = getComputedStyle(document.documentElement).getPropertyValue('--pkey-face').trim(); const m = c.move(SOLUTION[step]); c.undo(); R.board.arrows([{ from: m.from, to: m.to, color: col }]); };
+        R.board.input({
+          canMove: (sq) => step < 3 && c.turn() === 'w' && c.get(sq) && c.get(sq).color === 'w',
+          targets: (sq) => c.moves({ square: sq, verbose: true }).map((m) => m.to),
+          onMove: async (f, to, dragged) => {
+            const want = c.move(SOLUTION[step]); c.undo();
+            if (want.from !== f || want.to !== to) {
+              LX.haptic('Soft bump (not this one)');
+              const e = R.board.pieces.get(f); e.animate([{ transform: e.style.transform + ' translateX(-4px)' }, { transform: e.style.transform + ' translateX(4px)' }, { transform: e.style.transform }], { duration: 220 });
+              R.board.mark({}); p.innerHTML = `<span class="well warn tag" style="height:32px;font-size:14px">Not this one. Try again.</span>`; return;
+            }
+            const m = c.move(SOLUTION[step]); step++; R.board.arrows([]); R.board.mark({ last: [m.from, m.to], check: c.inCheck() ? LX.kingSquare(c, c.turn()) : null });
+            LX.haptic('Light impact (right move)'); await R.board.play(m, { ms: dragged ? 110 : 220 });
+            if (step === 1) { p.innerHTML = `<span class="sub" style="font-size:15px">Good. Black has one reply…</span>`;
+              await LX.sleep(700); const r = c.move(SOLUTION[1]); step++; R.board.mark({ last: [r.from, r.to] }); await R.board.play(r, { ms: 260 }); p.innerHTML = `<span class="sub" style="font-size:15px">Finish it.</span>`; }
+            else if (step === 3) {
+              LX.haptic('Success (solved)');
+              const secs = Math.round((performance.now() - t0) / 1000);
+              R.bar.remove();
+              const card = LX.el(`<div class="abs card" style="left:16px;right:16px;bottom:44px;padding:18px 18px 20px">
+                <div style="display:flex;align-items:baseline;justify-content:space-between"><b style="font-size:22px;font-weight:600;letter-spacing:-0.02em">Solved</b><span class="sub tnum">in ${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')} · back-rank mate</span></div>
+                <div style="margin-top:16px">${week(['done', 'done', 'todaydone', '', '', '', ''])}</div>
+                <div class="sub" style="margin-top:14px;text-align:center">13 days in a row</div></div>`);
+              phone.append(card); card.animate([{ transform: 'translateY(30px)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 320, easing: LX.ease.out });
+              p.innerHTML = '';
+            }
+          },
+        });
+      } },
+    { id: 'home', label: 'Marker on Home', note: 'The only sign of the puzzle on Home: a small tag in the top bar with the streak count and a blue dot until today’s puzzle is done. It never takes the slot or a banner.',
+      render(phone) { LX.home(phone, { headRight: puzzleTag({ days: 12 }) }); } },
+    { id: 'home-done', label: 'After solving', note: 'Solved: the dot goes and the tag sinks back to a plain well. Nothing else on Home changes.',
+      render(phone) { LX.home(phone, { headRight: puzzleTag({ days: 13, solved: true }) }); } },
+    { id: 'puzzle', label: 'Puzzle screen', note: 'The game layout without clocks or players: the board, one line of instruction, and three keys. Skip today is allowed and quietly uses the week’s rest day.',
+      render(phone) { const { p } = puzzleScreen(phone); p.innerHTML = `<span class="sub" style="font-size:15px">Your move. Take your time; there is no clock.</span>`; } },
+    { id: 'solved', label: 'Solved', note: 'One card: time taken, the theme in plain words, the week so far. Today’s square is outlined. No score, no confetti.',
+      render(phone) {
+        const { R } = puzzleScreen(phone, { moves: SOLUTION }); R.bar.remove();
+        phone.append(LX.el(`<div class="abs card" style="left:16px;right:16px;bottom:44px;padding:18px 18px 20px">
+          <div style="display:flex;align-items:baseline;justify-content:space-between"><b style="font-size:22px;font-weight:600;letter-spacing:-0.02em">Solved</b><span class="sub tnum">in 0:24 · back-rank mate</span></div>
+          <div style="margin-top:16px">${week(['done', 'done', 'todaydone', '', '', '', ''])}</div>
+          <div class="sub" style="margin-top:14px;text-align:center">13 days in a row</div></div>`));
+      } },
+    { id: 'streak', label: 'Streak sheet', note: 'Tapping the tag explains the rules in two sentences and puts both switches in reach. Reminders are off until you turn them on.',
+      render(phone) {
+        LX.home(phone, { headRight: puzzleTag({ days: 13, solved: true }) });
+        phone.append(LX.el(`<div class="abs" style="inset:0;background:var(--scrim)"></div>`));
+        phone.append(LX.el(`<div class="abs sheet on-sheet" style="left:0;right:0;bottom:0;padding:12px 20px 40px"><div style="width:36px;height:5px;border-radius:3px;background:var(--line);margin:0 auto 18px"></div>
+          <div style="display:flex;align-items:baseline;justify-content:space-between"><span style="font-size:28px;font-weight:600;letter-spacing:-0.03em">13 days</span><span class="sub">Best: 21 days</span></div>
+          <div class="sub" style="margin:8px 0 18px;line-height:1.5;font-size:14px">A day counts when you solve the daily puzzle. One rest day a week keeps the streak going, so a busy day doesn’t undo a month.</div>
+          ${week(['done', 'done', 'todaydone', '', '', '', ''])}
+          <div style="margin-top:18px">
+            <div class="tog"><div style="flex:1"><div style="font-weight:500">Show streak on Home</div><div class="sub">The small tag next to Settings</div></div><span class="sw well on"><i></i></span></div>
+            <div class="tog"><div style="flex:1"><div style="font-weight:500">Remind me</div><div class="sub">One notification at 7 PM if it isn’t done</div></div><span class="sw well"><i></i></span></div>
+          </div></div>`));
+      } },
+    { id: 'rest', label: 'Rest day used', note: 'Missed yesterday? The rest day covers it, says so once, and the streak carries on.',
+      render(phone) {
+        const { p } = puzzleScreen(phone);
+        p.innerHTML = `<span class="well tag" style="height:32px;font-size:14px;gap:6px">${LX.icon('check', 14, 2.2)}Yesterday counted as your rest day</span>`;
+      } },
+  ],
+});
+</script>
+</body>
+</html>

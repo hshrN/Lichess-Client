@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Premove queue and send gate</title>
+<link rel="stylesheet" href="../kit/font.css">
+<link rel="stylesheet" href="../kit/tokens.css">
+<script src="../kit/chess.js"></script>
+<script src="../kit/kit.js"></script>
+<script src="../kit/games.js"></script>
+<style>
+  .qbar { position: absolute; left: 20px; right: 20px; top: 668px; height: 44px; display: flex; align-items: center; justify-content: space-between; padding: 0 6px 0 16px; border-radius: 14px; font-size: 14px; }
+  .toast { position: absolute; left: 20px; right: 20px; top: 668px; height: 44px; display: flex; align-items: center; gap: 10px; padding: 0 16px; border-radius: 14px; font-size: 14px; }
+  .gate { position: absolute; left: 16px; right: 16px; bottom: 44px; display: flex; gap: 10px; }
+  .ghost { opacity: .35; filter: grayscale(.4); }
+</style>
+</head>
+<body>
+<script>
+const ARROW = () => getComputedStyle(document.documentElement).getPropertyValue('--pkey-face').trim();
+
+// A position where it's my turn, for working out what I could premove.
+function asMyTurn(c, me) {
+  const f = c.fen().split(' '); f[1] = me; f[3] = '-';
+  try { return new Chess(f.join(' ')); } catch (e) { return null; }
+}
+function premoveTargets(c, queue, me, sq) {
+  // Lichess-style: premoves are judged against the board after your earlier premoves, ignoring what the opponent might do.
+  let v = asMyTurn(c, me); if (!v) return [];
+  for (const q of queue) { const m = v.move({ ...q, promotion: 'q' }); if (!m) return []; v = asMyTurn(v, me) || v; }
+  if (!v.get(sq) || v.get(sq).color !== me) return [];
+  return v.moves({ square: sq, verbose: true }).map((m) => m.to);
+}
+function drawQueue(b, queue) {
+  b.arrows(queue.map((q, i) => ({ from: q.from, to: q.to, color: ARROW(), label: String(i + 1), opacity: 0.75 })));
+  b.mark({ ...(b.state || {}), pre: queue.flatMap((q) => [q.from, q.to]), sel: null, targets: [] });
+}
+
+function screen(phone, o = {}) {
+  const c = o.chess || LX.chessAfter(GAMES.sicilian.slice(0, 9));
+  const R = LX.game(phone, { chess: c, title: o.title || 'mary to move', subtitle: o.subtitle || 'Rapid · 10+5 · Rated',
+    opp: { name: 'mary', rating: 1745, ms: o.oppMs ?? 431000, run: o.oppRun ?? true, note: o.oppNote || '' },
+    me: { name: 'hashir', rating: 1702, ms: o.meMs ?? 402000, run: o.meRun, note: o.meNote || '' }, bar: o.bar, clocks: o.clocks });
+  return { c, R };
+}
+
+function queueBar(phone, n) {
+  const el = LX.el(`<div class="qbar well"><span><b style="font-weight:600">${n} premove${n === 1 ? '' : 's'}</b> <span class="ink2">waiting</span></span><button class="key small">Clear</button></div>`);
+  phone.append(el); return el;
+}
+
+LX.viewer({
+  num: 'Experiment 05', title: 'Premove queue and send gate',
+  intro: 'Two sides of the same idea: decide your move before the moment comes. In Rapid you can queue up to three premoves, drawn as numbered arrows. In correspondence the opposite: a move you make waits on the board until you press Send, so a slip of the finger never costs a game.',
+  scenes: [
+    { id: 'play', label: 'Play it', note: 'While mary thinks (she takes 3 to 5 seconds here), drag or tap your pieces to queue moves. They play the instant it’s your turn, as long as they’re still legal. Tap Clear or an empty square to drop the queue.',
+      render(phone, ctx) {
+        const { c, R } = screen(phone, { chess: LX.chessAfter(GAMES.sicilian.slice(0, 10)), title: 'Your move', oppRun: false, meRun: true });
+        if (ctx.still) return;
+        const me = 'w', b = R.board, t = { w: 402000, b: 431000 }; let queue = [], bar = null, over = false;
+        const refresh = () => { drawQueue(b, queue); if (bar) bar.remove(); bar = queue.length ? queueBar(phone, queue.length) : null;
+          if (bar) bar.querySelector('button').onclick = () => { queue = []; refresh(); LX.haptic('Light impact (queue cleared)'); }; };
+        const title = R.header.querySelector('[data-r=title]');
+        const after = () => { b.mark({ last: LX.lastMove(c), check: c.inCheck() ? LX.kingSquare(c, c.turn()) : null, pre: queue.flatMap((q) => [q.from, q.to]) }); LX.renderStrip(R.strip, c); title.textContent = c.turn() === me ? 'Your move' : 'mary to move'; };
+        const play = async (mv, dragged) => {
+          const mover = c.turn(); const m = c.move({ ...mv, promotion: 'q' }); if (!m) return null;
+          t[mover] += 5000; after(); await b.play(m, { ms: dragged ? 110 : 220 });
+          if (c.isGameOver()) { over = true; return m; }
+          if (mover === me) ctx.after(3000 + Math.random() * 2000, async () => {
+            if (over) return; await play(LX.botPick(c));
+            if (queue.length) {
+              const q = queue.shift();
+              if (c.move({ ...q, promotion: 'q' })) { c.undo(); refresh(); ctx.after(80, () => { LX.haptic('Light impact (premove played)'); play(q); }); }
+              else { queue = []; refresh(); LX.haptic('Soft bump (premoves no longer legal)'); }
+            }
+          });
+          return m;
+        };
+        b.input({
+          canMove: (sq) => !over && c.get(sq) && c.get(sq).color === me || (!over && c.turn() !== me && premoveTargets(c, queue, me, sq).length > 0),
+          targets: (sq) => c.turn() === me ? c.moves({ square: sq, verbose: true }).map((m) => m.to) : premoveTargets(c, queue, me, sq),
+          onMove: (f, to, dragged) => {
+            if (c.turn() === me) return play({ from: f, to }, dragged);
+            if (queue.length >= 3) { LX.haptic('Soft bump (queue is full)'); return; }
+            queue.push({ from: f, to }); LX.haptic('Selection tick (premove queued)');
+            b.setPosition(c.fen()); refresh();
+          },
+        });
+        b.top.addEventListener('pointerdown', (ev) => {
+          const r = b.top.getBoundingClientRect(), k = r.width / b.size; const sq = b.at((ev.clientX - r.left) / k, (ev.clientY - r.top) / k);
+          if (queue.length && sq && !c.get(sq) && !b.selected) { queue = []; refresh(); }
+        });
+        ctx.every(100, () => { if (over) return; t[c.turn()] -= 100; LX.setClock(R.meClock, t.w, c.turn() === 'w' ? 'run' : ''); LX.setClock(R.oppClock, t.b, c.turn() === 'b' ? 'run' : ''); });
+        after();
+      } },
+    { id: 'queue', label: 'Three queued', note: 'Numbered arrows in the accent blue show the order. The squares involved go grey so they never read as the last move. A quiet bar under your clock says how many are waiting and offers Clear. Here: Be3, f3, Qd2, the usual English Attack setup, queued while mary thinks.',
+      render(phone) {
+        const { c, R } = screen(phone);
+        R.board.mark({ last: LX.lastMove(c) }); drawQueue(R.board, [{ from: 'c1', to: 'e3' }, { from: 'f2', to: 'f3' }, { from: 'd1', to: 'd2' }]);
+        R.board.mark({ ...R.board.state, last: LX.lastMove(c) });
+        queueBar(phone, 3);
+      } },
+    { id: 'dropped', label: 'Queue dropped', note: 'If mary’s move makes your next premove illegal, the whole queue goes, with a soft bump and one line saying why. Half a plan is worse than none.',
+      render(phone) {
+        const c = LX.chessAfter([...GAMES.sicilian.slice(0, 9), 'Nxe4']);
+        const { R } = screen(phone, { chess: c, title: 'Your move', oppRun: false, meRun: true });
+        phone.append(LX.el(`<div class="toast well warn">${LX.icon('x', 16, 2)}<span>Premoves cleared: your e4 pawn was taken, so <b style="font-weight:600">e5</b> can’t be played</span></div>`));
+      } },
+    { id: 'corr', label: 'Correspondence: staged', note: 'In a correspondence game your move stays staged: the piece sits on its new square, a faint copy stays behind, and nothing is sent until you press Send. Undo puts it back.',
+      render(phone) {
+        const c = LX.chessAfter(GAMES.london.slice(0, 10));
+        const { R } = screen(phone, { chess: c, title: 'Your move', subtitle: 'Correspondence · 3 days', clocks: false, bar: false,
+          opp: null, oppNote: 'Moved 5 hours ago', meNote: '2 days 19 hours left to move' });
+        const b = R.board; const ghost = b.pieceEl('wN', 'b1'); ghost.classList.add('ghost'); b.pcs.prepend(ghost);
+        b.move('b1', 'd2', { ms: 0, land: false }); b.mark({ last: ['b1', 'd2'] });
+        b.arrows([{ from: 'b1', to: 'd2', color: ARROW(), opacity: 0.35 }]);
+        phone.append(LX.el(`<div class="gate"><button class="key" style="flex:.7;height:62px">${LX.icon('undo', 20, 1.8)}Undo</button><button class="key primary" style="flex:1.3;height:62px;font-size:18px">${LX.icon('send', 19, 1.8)}Send Nbd2</button></div>`));
+      } },
+    { id: 'sent', label: 'Correspondence: sent', note: 'After Send the key settles into a well that says it went, and the game drops off your Home slot until mary replies.',
+      render(phone) {
+        const c = LX.chessAfter(GAMES.london.slice(0, 11));
+        const { R } = screen(phone, { chess: c, title: 'mary to move', subtitle: 'Correspondence · 3 days', clocks: false, bar: false, oppNote: 'Has 3 days to reply', meNote: '' });
+        phone.append(LX.el(`<div class="gate"><div class="well accent" style="flex:1;height:62px;border-radius:14px;display:flex;align-items:center;justify-content:center;gap:10px;font-weight:500">${LX.icon('check', 20, 2)}Sent · we’ll tell you when mary moves</div></div>`));
+      } },
+  ],
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Board finish</title>
+<link rel="stylesheet" href="../kit/font.css">
+<link rel="stylesheet" href="../kit/tokens.css">
+<script src="../kit/chess.js"></script>
+<script src="../kit/kit.js"></script>
+<script src="../kit/games.js"></script>
+<style>
+  /* Each finish only overrides how a tile is drawn. Colours, the slab, marks and pieces stay the Tactile plus ones,
+     so a finish is a single attribute on the board: <div class="lx-board" data-finish="clay">. */
+
+  /* Clay: matte, no gloss, a fine grain and a soft pressed edge. */
+  .lx-board[data-finish="clay"] .sq > i { border-radius: 3px; box-shadow: inset 0 -1.5px 2px var(--tile-lo), 0 0.5px 0 var(--tile-drop); }
+  .lx-board[data-finish="clay"] .sq.l:not(.last):not(.sel):not(.pre) > i { background: var(--sq-light); }
+  .lx-board[data-finish="clay"] .sq.d:not(.last):not(.sel):not(.pre) > i { background: var(--sq-dark); }
+  .lx-board[data-finish="clay"] .sq > i::after { content: ''; position: absolute; inset: 0; border-radius: inherit; opacity: .22; mix-blend-mode: multiply;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='60' height='60'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='1.1' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .3 0 0 0 0 .35 0 0 0 0 .5 0 0 0 .9 0'/%3E%3C/filter%3E%3Crect width='60' height='60' filter='url(%23n)'/%3E%3C/svg%3E"); }
+
+  /* Linen: a woven cloth board, the grout becomes a stitched seam. */
+  .lx-board[data-finish="linen"] .sq > i { inset: 0.6px; border-radius: 2px; box-shadow: inset 0 0 0 0.5px rgba(var(--piece-shadow),0.10); }
+  .lx-board[data-finish="linen"] .sq.l:not(.last):not(.sel):not(.pre) > i { background:
+      repeating-linear-gradient(0deg, rgba(var(--piece-shadow),0.05) 0 1px, transparent 1px 3px),
+      repeating-linear-gradient(90deg, rgba(255,255,255,0.22) 0 1px, transparent 1px 3px), var(--sq-light); }
+  .lx-board[data-finish="linen"] .sq.d:not(.last):not(.sel):not(.pre) > i { background:
+      repeating-linear-gradient(0deg, rgba(var(--piece-shadow),0.10) 0 1px, transparent 1px 3px),
+      repeating-linear-gradient(90deg, rgba(255,255,255,0.12) 0 1px, transparent 1px 3px), var(--sq-dark); }
+  .lx-board[data-finish="linen"] .top { background: color-mix(in srgb, var(--grout) 80%, var(--sq-dark)); }
+
+  /* Brushed: anodised metal, fine horizontal grain and a light sheen across the board. */
+  .lx-board[data-finish="brushed"] .sq > i { border-radius: 3px; box-shadow: inset 0 1px 0 var(--tile-hl), inset 0 -1px 0 var(--tile-lo); }
+  .lx-board[data-finish="brushed"] .sq.l:not(.last):not(.sel):not(.pre) > i { background:
+      repeating-linear-gradient(180deg, rgba(255,255,255,0.18) 0 0.6px, rgba(var(--piece-shadow),0.03) 0.6px 1.6px),
+      linear-gradient(100deg, color-mix(in srgb, var(--sq-light) 90%, white), var(--sq-light) 55%, color-mix(in srgb, var(--sq-light) 92%, black)); }
+  .lx-board[data-finish="brushed"] .sq.d:not(.last):not(.sel):not(.pre) > i { background:
+      repeating-linear-gradient(180deg, rgba(255,255,255,0.10) 0 0.6px, rgba(var(--piece-shadow),0.05) 0.6px 1.6px),
+      linear-gradient(100deg, color-mix(in srgb, var(--sq-dark) 84%, white), var(--sq-dark) 55%, color-mix(in srgb, var(--sq-dark) 90%, black)); }
+  .lx-board[data-finish="brushed"] .top::after { content: ''; position: absolute; inset: 0; pointer-events: none; z-index: 1;
+    background: linear-gradient(115deg, transparent 30%, rgba(255,255,255,0.10) 45%, transparent 60%); }
+
+  /* Flat: the plain 2D board. No grout, no slab, no gloss. The baseline the others are compared with. */
+  .lx-board[data-finish="flat"] .base { display: none; }
+  .lx-board[data-finish="flat"] .top { background: transparent; }
+  .lx-board[data-finish="flat"] .sq > i { inset: 0; border-radius: 0; box-shadow: none; }
+  .lx-board[data-finish="flat"] .sq.l:not(.last):not(.sel):not(.pre) > i { background: var(--sq-light); } .lx-board[data-finish="flat"] .sq.d:not(.last):not(.sel):not(.pre) > i { background: var(--sq-dark); }
+  .lx-board[data-finish="flat"] .rim { box-shadow: none; }
+  .lx-board[data-finish="flat"] .pc .shadow { display: none; }
+
+  /* finish picker */
+  .frow { position: absolute; left: 16px; right: 16px; height: 62px; border-radius: 16px; display: flex; align-items: center; gap: 14px; padding: 0 14px 0 10px; text-align: left; justify-content: flex-start; }
+  .frow > span:nth-child(2) { flex: 1; min-width: 0; }
+  .frow .sw { flex: none; width: 44px; height: 44px; border-radius: 9px; overflow: hidden; position: relative; }
+  .frow .t { font-weight: 600; font-size: 16px; } .frow .s { font-size: 13px; color: var(--ink2); margin-top: 2px; }
+  .frow[aria-pressed="true"] { box-shadow: inset 0 1px 0 var(--key-hl), 0 0 0 2px var(--accent), 0 5px 0 0 var(--key-side), 0 7px 3px var(--key-contact), 0 11px 14px var(--key-amb); }
+  .frow .chk { margin-left: auto; color: var(--accent); opacity: 0; } .frow[aria-pressed="true"] .chk { opacity: 1; }
+</style>
+</head>
+<body>
+<script>
+const FIN = [
+  { id: 'enamel', name: 'Enamel', s: 'Glossy tiles on a raised slab. Today’s board.' },
+  { id: 'clay', name: 'Matte clay', s: 'No gloss and a fine grain. Calm in sunlight.' },
+  { id: 'linen', name: 'Linen', s: 'Woven cloth with stitched seams.' },
+  { id: 'brushed', name: 'Brushed', s: 'Anodised metal with a light sheen.' },
+  { id: 'flat', name: 'Flat', s: 'Plain squares with no depth at all.' },
+];
+const POS = () => LX.chessAfter(GAMES.italian.slice(0, 13));
+
+function finish(board, id) { board.el.dataset.finish = id; board.set = id === 'flat' ? 'cburnett' : LX.pieceSet; board.el.querySelectorAll('.pc img').forEach((im) => { im.src = LX.pieceURL(im.closest('.pc').dataset.code, board.set); }); }
+
+function gameIn(phone, id) {
+  const c = POS();
+  const R = LX.game(phone, { chess: c, title: 'mary', subtitle: 'Rapid · 10+5 · Rated',
+    opp: { name: 'mary', rating: 1745, ms: 412000 }, me: { name: 'hashir', rating: 1702, ms: 388000, run: true } });
+  finish(R.board, id); return R;
+}
+
+function picker(phone, sel, ctx) {
+  phone.append(LX.el(`<div class="abs" style="left:0;right:0;top:${LX.TOP}px;height:46px;display:flex;align-items:center;justify-content:center">
+    <button class="iconbtn abs" style="left:8px;top:1px" aria-label="Back">${LX.icon('back', 22, 2)}</button><div style="font-weight:600;font-size:17px">Board</div></div>`));
+  const c = POS();
+  const b = new LX.Board(phone, { size: 300, fen: c.fen() });
+  Object.assign(b.el.style, { position: 'absolute', left: '45px', top: '112px' });
+  b.mark({ last: LX.lastMove(c) });
+  phone.append(LX.el(`<div class="abs ink2" style="left:20px;top:436px;font-size:13px">Finish</div>`));
+  const rows = FIN.map((f, i) => {
+    const r = LX.el(`<button class="key frow" style="top:${462 + i * 72}px" aria-pressed="${f.id === sel}"><span class="sw"></span><span><div class="t">${f.name}</div><div class="s">${f.s}</div></span><span class="chk">${LX.icon('check', 20, 2.2)}</span></button>`);
+    const m = new LX.Board(r.querySelector('.sw'), { size: 132, fen: '8/8/8/8/8/8/8/8 w - - 0 1', coords: false, radius: 0 });
+    m.el.style.cssText += ';position:absolute;left:-11px;top:-11px'; m.base.style.display = 'none'; m.el.dataset.finish = f.id;
+    r.onclick = () => { rows.forEach((x) => x.setAttribute('aria-pressed', String(x === r))); finish(b, f.id); LX.haptic && LX.haptic('select'); };
+    phone.append(r); return r;
+  });
+  finish(b, sel);
+  if (!ctx || ctx.still) return;
+  let k = FIN.findIndex((f) => f.id === sel);
+  ctx.every(2200, () => { k = (k + 1) % FIN.length; rows[k].click(); });
+}
+
+LX.viewer({
+  num: 'Experiment 11', title: 'Board finish',
+  intro: 'The board is the thing you look at most, so how its tiles feel matters more than any other surface. Every finish here keeps the same blue colours, marks and slab, and changes only the material of the tiles. Each is one attribute on the board, so the app can ship one and test another.',
+  scenes: [
+    { id: 'picker', label: 'Choosing a finish', note: 'In Settings › Board. The preview updates as you tap a row; the swatch on each row is the real tile drawn small. This plays through them on its own.', render: (p, ctx) => picker(p, 'enamel', ctx) },
+    ...FIN.map((f) => ({ id: f.id, label: f.name, note: f.s + ' Flat also uses the unshaded Cburnett pieces.'.slice(0, f.id === 'flat' ? 99 : 0) + ' Shown in a real game, mid-move, with the last move marked.', render: (p) => gameIn(p, f.id) })),
+  ],
+});
+</script>
+</body>
+</html>

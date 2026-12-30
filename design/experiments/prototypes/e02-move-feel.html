@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Move feel</title>
+<link rel="stylesheet" href="../kit/font.css">
+<link rel="stylesheet" href="../kit/tokens.css">
+<script src="../kit/chess.js"></script>
+<script src="../kit/kit.js"></script>
+<script src="../kit/games.js"></script>
+<style>
+  .spec { position: absolute; left: 16px; right: 16px; }
+  .spec .rowx { display: grid; grid-template-columns: 1fr 74px 104px; gap: 8px; padding: 11px 14px; font-size: 13px; align-items: center; }
+  .spec .rowx + .rowx { border-top: 1px solid var(--line); }
+  .spec .rowx b { font-weight: 500; font-size: 14px; }
+  .spec .rowx span { color: var(--ink2); }
+  .hlog { font-size: 13px; color: var(--ink2); line-height: 1.6; min-height: 120px; }
+  .hlog div:first-child { color: var(--ink); font-weight: 500; }
+  .finger { position: absolute; width: 46px; height: 46px; border-radius: 50%; background: rgba(120,130,150,0.22); box-shadow: 0 0 0 1.5px rgba(120,130,150,0.35); pointer-events: none; }
+</style>
+</head>
+<body>
+<script>
+const game = (phone, sans, o = {}) => {
+  const c = LX.chessAfter(sans);
+  const R = LX.game(phone, { chess: c, title: o.title || 'Your move', subtitle: 'Rapid · 10+5 · Rated',
+    opp: { name: 'mary', rating: 1745, ms: o.opp || 512000, run: o.turn === 'b' }, me: { name: 'hashir', rating: 1702, ms: o.me || 486000, run: o.turn !== 'b' } });
+  return { c, R };
+};
+
+LX.viewer({
+  num: 'Experiment 02', title: 'Move feel',
+  intro: 'One motion and haptic system for everything a piece does: pick up, drag, land, capture, check, castle, and a wrong drop. Pieces behave like the raised keys around them: they lift, cast a longer shadow, and settle.',
+  extra: `<div class="row"><span class="sub">Speed</span>${LX.seg(['1×', '¼×'], '1×', 'Motion speed')}</div>
+          <div><div class="sub" style="margin-bottom:6px">Haptics you would feel (newest first)</div><div class="hlog" id="hlog"><div>Pick up a piece</div></div></div>`,
+  after(page) {
+    page.querySelectorAll('.seg button').forEach((b) => b.onclick = () => {
+      page.querySelectorAll('.seg button').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+      LX.slow = b.textContent === '¼×' ? 4 : 1;
+    });
+    const log = page.querySelector('#hlog'); const items = [];
+    document.addEventListener('lx-haptic', (e) => { items.unshift(e.detail); log.innerHTML = items.slice(0, 6).map((x) => `<div>${x}</div>`).join(''); });
+  },
+  scenes: [
+    { id: 'play', label: 'Play it', note: 'Drag or tap to move. Try a capture, a check, castling, and dropping a piece on a square it can’t go to. Switch to ¼× to watch each step.',
+      render(phone, ctx) {
+        const { c, R } = game(phone, GAMES.italian.slice(0, 12));
+        if (ctx.still) return;
+        LX.match(R, { chess: c, me: 'w', times: { w: 486000, b: 512000 }, inc: 5000, ctx, moveMs: 240,
+          onClock: (t, turn) => { LX.setClock(R.meClock, t.w, turn === 'w' ? 'run' : ''); LX.setClock(R.oppClock, t.b, turn === 'b' ? 'run' : ''); } });
+      } },
+    { id: 'lift', label: 'Lift and drag', note: 'Picked up: the piece grows 15%, rises off the tile and its shadow spreads. The square under the finger gets a pressed-in ring only when the move is legal.',
+      render(phone) {
+        const { R } = game(phone, GAMES.italian.slice(0, 12));
+        const b = R.board;
+        b.mark({ last: ['c5', 'b4'], check: 'e1', sel: 'b1', targets: ['a3', 'c3', 'd2'], hover: 'c3' });
+        const e = b.pieces.get('b1'); const s = b.sq;
+        const p = { x: b.xy('c3').x + s * 0.18, y: b.xy('c3').y - s * 0.12 };
+        e.classList.add('lift'); e.style.zIndex = 9; e.style.transform = `translate(${p.x}px,${p.y}px) scale(1.15)`;
+        const f = LX.el('<span class="finger"></span>'); f.style.left = (8 + p.x + s * 0.5 - 23) + 'px'; f.style.top = (196 + p.y + s * 0.62) + 'px'; phone.append(f);
+      } },
+    { id: 'capture', label: 'Capture', note: 'The taken piece doesn’t vanish: it darkens and sinks into its tile while the capturing piece arrives, so you see what was lost.',
+      render(phone) {
+        const { R } = game(phone, GAMES.italian.slice(0, 13), { title: 'mary to move', turn: 'b' });
+        const b = R.board; b.mark({ last: ['f6', 'e4'] });
+        const victim = b.pieces.get('e4');
+        const mover = b.pieces.get('f6');
+        victim.style.transform += ' scale(.82)'; victim.style.filter = 'brightness(.72)'; victim.style.opacity = '.75';
+        const from = b.xy('f6'), to = b.xy('e4');
+        mover.style.zIndex = 8; mover.style.transform = `translate(${from.x + (to.x - from.x) * 0.72}px,${from.y + (to.y - from.y) * 0.72}px)`;
+      } },
+    { id: 'check', label: 'Check', note: 'Check is the one red on the board: a glow under the king that pulses once, with a double-tap haptic when it is your king.',
+      render(phone) {
+        const c = LX.chessAfter(GAMES.italian.slice(0, 12));
+        const R = LX.game(phone, { chess: c, title: 'Your move · check', opp: { name: 'mary', rating: 1745, ms: 512000 }, me: { name: 'hashir', rating: 1702, ms: 486000, run: true } });
+      } },
+    { id: 'spec', label: 'Motion and haptics spec', note: 'Timings are a starting point to tune on a device. Reduce Motion drops every movement to an instant change and keeps the highlights.',
+      render(phone) {
+        const rows = [
+          ['Pick up', '80 ms', 'Selection tick'], ['Drag', 'follows finger', '—'], ['Drop on a legal square', '120 ms settle', 'Light impact'],
+          ['Tap to move', '220 ms glide', 'Light impact'], ['Their move', '220 ms glide', 'None'], ['Capture', 'sink 240 ms, starts at 45%', 'Medium impact'],
+          ['Castle', 'rook 35% after king', 'Light impact'], ['Check on you', 'glow pulse 300 ms', 'Warning double tap'],
+          ['Wrong square', '160 ms spring back', 'Soft bump'], ['Promotion picker', 'keys rise 180 ms', 'Selection tick'],
+          ['Clock handoff', 'light moves 160 ms', '—'], ['Under 10 seconds', 'number shows tenths', 'One tick per second, opt-in'],
+        ];
+        phone.append(LX.el(`<div class="abs" style="left:24px;top:${LX.TOP + 10}px;right:24px"><div class="h1" style="font-size:28px">Move feel</div><div class="sub" style="margin-top:4px">One curve for everything: ease-out, cubic-bezier(.2, .8, .2, 1)</div></div>`));
+        phone.append(LX.el(`<div class="spec card" style="top:150px"><div class="rowx" style="padding-top:12px"><span>Event</span><span>Motion</span><span>Haptic</span></div>${rows.map((r) => `<div class="rowx"><b>${r[0]}</b><span>${r[1]}</span><span>${r[2]}</span></div>`).join('')}</div>`));
+      } },
+  ],
+});
+</script>
+</body>
+</html>

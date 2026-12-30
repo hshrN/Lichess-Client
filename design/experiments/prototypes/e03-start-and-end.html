@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Game start and end</title>
+<link rel="stylesheet" href="../kit/font.css">
+<link rel="stylesheet" href="../kit/tokens.css">
+<script src="../kit/chess.js"></script>
+<script src="../kit/kit.js"></script>
+<script src="../kit/games.js"></script>
+<script src="../kit/home.js"></script>
+<style>
+  .seekwell { position: absolute; left: 20px; right: 20px; height: 132px; border-radius: 22px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; }
+  .dots { display: flex; gap: 8px; }
+  .dots i { width: 9px; height: 9px; border-radius: 50%; background: var(--accent); opacity: .3; }
+  @keyframes seek { 0%, 100% { opacity: .25; transform: translateY(0) } 40% { opacity: 1; transform: translateY(-4px) } }
+  .moving .dots i { animation: seek 1.2s ease-in-out infinite; }
+  .moving .dots i:nth-child(2) { animation-delay: .15s } .moving .dots i:nth-child(3) { animation-delay: .3s }
+  .pill { position: absolute; left: 50%; transform: translateX(-50%); height: 34px; padding: 0 16px; border-radius: 17px; display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 500; white-space: nowrap; }
+  .result { position: absolute; left: 0; right: 0; bottom: 0; padding: 22px 20px 44px; }
+  .rate { display: flex; align-items: center; justify-content: space-between; height: 56px; padding: 0 18px; border-radius: 16px; font-size: 15px; }
+  .rate b { font-size: 24px; font-weight: 600; letter-spacing: -0.02em; font-feature-settings: 'tnum'; }
+  .vs { display: flex; align-items: center; gap: 12px; }
+</style>
+</head>
+<body>
+<script>
+const BASE = 600000;
+
+// The game screen in its normal state.
+function gameScreen(phone, o = {}) {
+  const c = o.chess || new Chess();
+  return LX.game(phone, { chess: c, mark: o.mark, title: o.title || 'Your move', subtitle: 'Rapid · 10+5 · Rated',
+    opp: { name: 'mary', rating: 1745, ms: o.oppMs ?? BASE, note: o.oppNote || '' },
+    me: { name: 'hashir', rating: 1702, ms: o.meMs ?? BASE, run: o.run, note: o.meNote || '' }, bar: o.bar });
+}
+
+// Seek screen: the real Home (from the handoff) with the pressed time control showing the search.
+function seekScreen(phone, secs, found) {
+  const R = LX.home(phone, { seeking: '10+5', seekSecs: secs, seekBar: found ? 100 : Math.min(90, 12 + secs * 6) });
+  if (found) {
+    const k = R.keys[0];
+    k.querySelector('[data-r=t]').innerHTML = 'Found mary <span class="tnum" style="opacity:.75">1745</span> · you play white';
+    k.lastElementChild.previousElementSibling.textContent = '';
+    k.style.background = 'var(--pkey-face)'; k.style.color = 'var(--on-accent)';
+    k.querySelectorAll('span').forEach((x) => { if (x.style.color) x.style.color = 'rgba(255,255,255,.55)'; });
+    k.append(LX.el(`<div style="position:absolute;right:20px;top:22px">${LX.avatar('mary', 40)}</div>`));
+  }
+  const t = R.keys[0].querySelector('[data-r=t]');
+  return { well: { querySelector: () => (found ? null : t) }, R };
+}
+
+// Animate the board in: slab rises, pieces drop rank by rank, clocks fill.
+async function boardIn(phone, R, ms = 900) {
+  const k = LX.reduced ? 0 : LX.slow;
+  R.board.el.animate([{ transform: 'translateY(40px) scale(.96)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 420 * k, easing: LX.ease.out, fill: 'backwards' });
+  for (const [sq, e] of R.board.pieces) {
+    const rank = +sq[1], order = rank <= 2 ? rank - 1 : 8 - rank;
+    const base = e.style.transform;
+    e.animate([{ transform: base + ' translateY(-14px) scale(1.08)', opacity: 0 }, { transform: base, opacity: 1 }],
+      { duration: 260 * k, delay: (280 + order * 110 + (sq.charCodeAt(0) - 97) * 14) * k, easing: LX.ease.out, fill: 'backwards' });
+  }
+  for (const cl of [R.oppClock, R.meClock]) {
+    const t0 = performance.now();
+    const step = () => { const f = Math.min(1, (performance.now() - t0) / (ms * k || 1)); cl.textContent = LX.fmt(BASE * f); if (f < 1) requestAnimationFrame(step); };
+    setTimeout(step, 420 * k);
+  }
+  await LX.sleep(1000 * k);
+}
+
+function firstMovePill(phone, secs) {
+  return phone.appendChild(LX.el(`<div class="pill well accent" style="top:${196 + 374 + 72}px">${LX.icon('clock', 16, 1.8)}<span data-r="t">Make your first move within 0:${String(secs).padStart(2, '0')}</span></div>`));
+}
+
+function resultSheet(phone, o) {
+  phone.append(LX.el(`<div class="abs" style="inset:0;background:var(--scrim)"></div>`));
+  const s = LX.el(`<div class="result sheet" role="dialog" aria-label="Game over">
+    <div style="display:flex;align-items:baseline;justify-content:space-between"><div style="font-size:28px;font-weight:600;letter-spacing:-0.03em">You won</div><div class="sub">mary resigned · 16 moves</div></div>
+    <div class="rate well on-sheet" style="margin-top:16px"><span class="ink2">Rapid rating</span><span style="display:flex;align-items:baseline;gap:10px"><b data-r="r">${o.rating}</b><span class="tag well accent" style="height:24px">+7</span></span></div>
+    <div style="display:flex;gap:10px;margin-top:18px">
+      ${o.waiting ? `<button class="key chosen down" style="flex:1.4;height:56px">${LX.icon('clock', 18, 1.8)}Waiting for mary</button><button class="key" style="width:56px;height:56px;padding:0" aria-label="Cancel rematch">${LX.icon('x', 20, 1.8)}</button>`
+        : o.incoming ? `<button class="key primary" style="flex:1;height:56px">Accept rematch</button><button class="key" style="flex:.6;height:56px">Decline</button>`
+        : `<button class="key primary" style="flex:1;height:56px">Rematch</button><button class="key" style="flex:1;height:56px">New opponent</button>`}
+    </div>
+    <div style="display:flex;justify-content:center;gap:24px;margin-top:16px;font-size:15px;color:var(--accent);font-weight:500"><span>Review game</span><span>Share</span></div>
+  </div>`);
+  phone.append(s);
+  return s;
+}
+
+const endChess = () => LX.chessAfter(GAMES.italian);
+
+LX.viewer({
+  num: 'Experiment 03', title: 'Game start and end',
+  intro: 'The two moments that frame every game get one continuous motion: the key you pressed stays down while you wait, the board rises into place, pieces set themselves, clocks fill. At the end a sheet rises with the result, the rating change counts once, and Rematch is the obvious next key.',
+  scenes: [
+    { id: 'play', label: 'Play the sequence', note: 'Runs the whole thing: search, opponent found, board in, first move, then a fast-forward to a result. Use ¼× on Experiment 02 to see the curves; here it runs at real speed.',
+      render(phone, ctx) {
+        if (ctx.still) { seekScreen(phone, 7); return; }
+        const run = async () => {
+          phone.innerHTML = '';
+          const { well } = seekScreen(phone, 0);
+          let s = 0; const t = well.querySelector('[data-r=t]');
+          const bar = phone.querySelector('[data-r=bar]');
+          const iv = setInterval(() => { s++; if (t) t.textContent = 'Finding an opponent · 0:' + String(s).padStart(2, '0'); if (bar) bar.style.width = Math.min(90, 12 + s * 6) + '%'; }, 1000); ctx.onEnd(() => clearInterval(iv));
+          await LX.sleep(3200); clearInterval(iv); if (!phone.isConnected) return;
+          phone.innerHTML = ''; seekScreen(phone, 3, true); LX.haptic('Success (opponent found)');
+          await LX.sleep(1300); if (!phone.isConnected) return;
+          phone.innerHTML = '';
+          const c = new Chess();
+          const R = gameScreen(phone, { chess: c, oppMs: 0, meMs: 0 });
+          await boardIn(phone, R);
+          LX.setClock(R.meClock, BASE, 'run');
+          const pill = firstMovePill(phone, 20);
+          let left = 20; const pt = pill.querySelector('[data-r=t]');
+          let moved = false;
+          const mo = { chess: c, me: 'w', times: { w: BASE, b: BASE }, inc: 5000, ctx, paused: true,
+            onMove: (m, who) => { if (who === 'w' && !moved) { moved = true; mo.paused = false; pill.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 200, fill: 'forwards' }); } },
+            onClock: (tt, turn) => { LX.setClock(R.meClock, tt.w, turn === 'w' ? 'run' : ''); LX.setClock(R.oppClock, tt.b, turn === 'b' ? 'run' : ''); } };
+          LX.match(R, mo);
+          ctx.every(1000, () => { if (moved || left <= 0) return; left--; pt.textContent = 'Make your first move within 0:' + String(left).padStart(2, '0'); });
+          ctx.after(14000, () => { if (!phone.isConnected) return; phone.innerHTML = ''; const R2 = gameScreen(phone, { chess: endChess(), title: 'Game over', oppMs: 247000, meMs: 312000, bar: false });
+            const sh = resultSheet(phone, { rating: 1702 });
+            sh.animate([{ transform: 'translateY(100%)' }, { transform: 'none' }], { duration: 380, easing: LX.ease.out });
+            const r = sh.querySelector('[data-r=r]'); const t0 = performance.now() + 450;
+            const step = () => { const f = Math.max(0, Math.min(1, (performance.now() - t0) / 700)); r.textContent = Math.round(1702 + 7 * f); if (f < 1) requestAnimationFrame(step); };
+            requestAnimationFrame(step); LX.haptic('Success (you won)'); });
+        };
+        run();
+      } },
+    { id: 'seek', label: 'Searching', note: 'As in the handoff: the time control you pressed stays pressed in and shows the search, and the rest of Home dims. Nothing new here; it is the start of the sequence.',
+      render(phone) { seekScreen(phone, 7); } },
+    { id: 'found', label: 'Opponent found', note: 'New: when someone is found, the pressed key fills with blue and names them and your colour for about a second, so the jump to the board is never a surprise.',
+      render(phone) { seekScreen(phone, 3, true); } },
+    { id: 'ready', label: 'Board ready', note: 'Lichess cancels a game if the first move doesn’t come in time, so a quiet pill says how long you have. It fades on your first move.',
+      render(phone) { const R = gameScreen(phone, { run: true }); firstMovePill(phone, 17); } },
+    { id: 'result', label: 'Result sheet', note: 'An alternative to the handoff’s inline result: a sheet rises over the dimmed board, the rating number counts up once, Rematch is the primary key, and New opponent searches the same time control.',
+      render(phone) { gameScreen(phone, { chess: endChess(), title: 'Game over', oppMs: 247000, meMs: 312000, bar: false }); resultSheet(phone, { rating: 1709 }); } },
+    { id: 'waiting', label: 'Rematch sent', note: 'After you ask, the Rematch key stays pressed in and reads Waiting. The x next to it takes the offer back.',
+      render(phone) { gameScreen(phone, { chess: endChess(), title: 'Game over', oppMs: 247000, meMs: 312000, bar: false, oppNote: 'Deciding' }); resultSheet(phone, { rating: 1709, waiting: true }); } },
+    { id: 'incoming', label: 'Rematch offered to you', note: 'When the other player asks first, the same keys turn into Accept and Decline.',
+      render(phone) { gameScreen(phone, { chess: endChess(), title: 'Game over', oppMs: 247000, meMs: 312000, bar: false, oppNote: 'Wants a rematch' }); resultSheet(phone, { rating: 1709, incoming: true }); } },
+  ],
+});
+</script>
+</body>
+</html>

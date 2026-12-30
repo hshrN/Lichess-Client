@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Look back</title>
+<link rel="stylesheet" href="../kit/font.css">
+<link rel="stylesheet" href="../kit/tokens.css">
+<script src="../kit/chess.js"></script>
+<script src="../kit/kit.js"></script>
+<script src="../kit/games.js"></script>
+<style>
+  .lx-board.past .top > .sq > i { filter: saturate(.25) brightness(1.04); }
+  [data-theme="dark"] .lx-board.past .top > .sq > i { filter: saturate(.25) brightness(.9); }
+  .lx-board.past .pc img { opacity: .92; } .lx-board.past .base { filter: saturate(.2); }
+  .strip-x span[data-ply] { cursor: pointer; }
+  .pastpill { position: absolute; left: 50%; transform: translateX(-50%); top: 672px; z-index: 5; height: 36px; padding: 0 6px 0 14px; border-radius: 18px;
+    display: flex; align-items: center; gap: 10px; font-size: 14px; white-space: nowrap; }
+  .nav { position: absolute; left: 16px; right: 16px; bottom: 44px; display: flex; gap: 10px; }
+  .live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--on-accent); }
+  @keyframes nudge { 0%,100% { transform: none } 50% { transform: translateY(-2px) } }
+</style>
+</head>
+<body>
+<script>
+const LINE = GAMES.qgd;
+
+function fensOf(sans) { const c = new Chess(); const out = [{ fen: c.fen(), last: null }]; for (const s of sans) { const m = c.move(s); out.push({ fen: c.fen(), last: [m.from, m.to], san: m.san }); } return out; }
+
+function strip(R, sans, viewing, onPick) {
+  let html = '';
+  sans.forEach((s, i) => {
+    if (i % 2 === 0) html += `<span class="ink3 tnum" style="margin-left:${i ? 10 : 0}px">${i / 2 + 1}.</span>`;
+    const on = i + 1 === viewing;
+    html += on ? `<span data-ply="${i + 1}" class="key ${viewing === sans.length ? 'chosen' : ''} knob" style="height:26px;padding:0 7px;border-radius:8px;font-size:15px;margin-left:4px">${s}</span>`
+      : `<span data-ply="${i + 1}" class="ink2" style="margin-left:4px">${s}</span>`;
+  });
+  R.strip.innerHTML = `<div class="strip-x" style="position:absolute;right:16px;top:0;height:30px;display:flex;align-items:center;white-space:nowrap;font-size:15px">${html}</div>`;
+  const row = R.strip.firstChild, on = row.querySelector(`[data-ply="${viewing}"]`);
+  if (on) { const x = 390 - 16 - row.offsetWidth + on.offsetLeft; if (x < 60) row.style.right = (16 - (60 - x)) + 'px'; }
+  row.querySelectorAll('[data-ply]').forEach((e) => e.onclick = () => onPick(+e.dataset.ply));
+}
+
+function screen(phone, o) {
+  const R = LX.game(phone, { chess: LX.chessAfter(o.sans), title: o.title || 'Your move', subtitle: 'Rapid · 15+10 · Rated',
+    opp: { name: 'theo', rating: 1688, ms: o.oppMs || 512000, run: o.oppRun }, me: { name: 'hashir', rating: 1702, ms: o.meMs || 468000, run: !o.oppRun }, bar: o.past ? false : undefined });
+  return R;
+}
+
+function pastUI(phone, R, ply, total, o = {}) {
+  R.board.el.classList.add('past');
+  const pill = LX.el(`<div class="pastpill well">${LX.icon('clock', 16, 1.8)}<span>Move ${Math.ceil(ply / 2)}${ply % 2 ? '' : '…'} · ${total - ply} ${total - ply === 1 ? 'move' : 'moves'} ago</span></div>`);
+  phone.append(pill);
+  const nav = LX.el(`<div class="nav">
+      <button class="key" style="width:62px;height:62px;padding:0" aria-label="Earlier move" data-r="prev">${LX.icon('back', 22, 1.9)}</button>
+      <button class="key" style="width:62px;height:62px;padding:0" aria-label="Later move" data-r="next">${LX.icon('fwd', 22, 1.9)}</button>
+      <button class="key primary" style="flex:1;height:62px;font-size:17px" data-r="live">${o.moved ? `<span class="live-dot"></span>Back to live · theo moved` : 'Back to live'}</button></div>`);
+  phone.append(nav);
+  return { pill, nav };
+}
+
+LX.viewer({
+  num: 'Experiment 06', title: 'Look back',
+  intro: 'Checking what just happened shouldn’t feel like leaving the game. Tap any move in the strip and the board shows that position, drained of colour so it never passes for the live game. The clocks keep running, and one key takes you back.',
+  scenes: [
+    { id: 'play', label: 'Play it', note: 'Play a few moves, then tap an earlier move in the strip, or use the arrows. If theo moves while you look, the Back to live key says so. Touching a piece also takes you back to live.',
+      render(phone, ctx) {
+        const c = LX.chessAfter(LINE.slice(0, 14));
+        if (ctx.still) { screen(phone, { sans: c.history() }); return; }
+        const t = { w: 468000, b: 512000 };
+        let R, view = null, ui = null, moved = false;
+        const draw = () => {
+          phone.innerHTML = '';
+          const sans = c.history(), total = sans.length, past = view != null && view < total;
+          R = LX.game(phone, { chess: c, title: c.turn() === 'w' ? 'Your move' : 'theo to move', subtitle: 'Rapid · 15+10 · Rated',
+            opp: { name: 'theo', rating: 1688, ms: t.b, run: c.turn() === 'b' }, me: { name: 'hashir', rating: 1702, ms: t.w, run: c.turn() === 'w' }, bar: past ? false : undefined });
+          strip(R, sans, past ? view : total, (p) => { view = p >= total ? null : p; if (view == null) moved = false; draw(); });
+          if (past) {
+            const F = fensOf(sans)[view]; R.board.setPosition(F.fen); R.board.mark({ last: F.last });
+            ui = pastUI(phone, R, view, total, { moved });
+            ui.nav.querySelector('[data-r=prev]').onclick = () => { view = Math.max(1, view - 1); draw(); };
+            ui.nav.querySelector('[data-r=next]').onclick = () => { view = view + 1 >= total ? null : view + 1; if (view == null) moved = false; draw(); };
+            ui.nav.querySelector('[data-r=live]').onclick = () => { view = null; moved = false; draw(); };
+            R.board.top.addEventListener('pointerdown', () => { view = null; moved = false; draw(); });
+          } else {
+            R.board.input({
+              canMove: (sq) => c.turn() === 'w' && c.get(sq) && c.get(sq).color === 'w',
+              targets: (sq) => c.moves({ square: sq, verbose: true }).map((m) => m.to),
+              onMove: async (f, to, dragged) => {
+                const m = c.move({ from: f, to, promotion: 'q' }); if (!m) return; t.w += 10000; LX.haptic('Light impact (move lands)');
+                R.board.mark({ last: [m.from, m.to] }); await R.board.play(m, { ms: dragged ? 110 : 220 }); draw();
+                ctx.after(2500 + Math.random() * 2500, () => { if (c.isGameOver()) return; c.move(LX.botPick(c)); t.b += 10000; if (view != null) { moved = true; LX.haptic('Light impact (theo moved while you looked back)'); } draw(); });
+              },
+            });
+          }
+        };
+        ctx.every(200, () => { t[c.turn()] -= 200; if (R) { LX.setClock(R.meClock, t.w, c.turn() === 'w' ? 'run' : ''); LX.setClock(R.oppClock, t.b, c.turn() === 'b' ? 'run' : ''); } });
+        draw();
+      } },
+    { id: 'past', label: 'Looking back', note: 'Viewing move 5. The board loses its blue so it can’t be mistaken for the live game, a pill says how far back you are, and the action keys turn into earlier, later, and Back to live. Your clock is still running, and it says so in blue.',
+      render(phone) {
+        const sans = LINE.slice(0, 14); const R = screen(phone, { sans, past: true });
+        strip(R, sans, 9, () => {}); const F = fensOf(sans)[9]; R.board.setPosition(F.fen); R.board.mark({ last: F.last });
+        pastUI(phone, R, 9, 14);
+      } },
+    { id: 'moved', label: 'Opponent moved meanwhile', note: 'theo replied while you were looking. You feel one light tap, the key gains a dot and says so. You stay where you are until you choose to go back.',
+      render(phone) {
+        const sans = LINE.slice(0, 16); const R = screen(phone, { sans, past: true, title: 'Your move' });
+        strip(R, sans, 11, () => {}); const F = fensOf(sans)[11]; R.board.setPosition(F.fen); R.board.mark({ last: F.last });
+        pastUI(phone, R, 11, 16, { moved: true });
+      } },
+    { id: 'live', label: 'Back to live', note: 'Live again: the colour returns, the strip jumps to the newest move, and the normal keys come back.',
+      render(phone) { const sans = LINE.slice(0, 16); screen(phone, { sans }); } },
+  ],
+});
+</script>
+</body>
+</html>

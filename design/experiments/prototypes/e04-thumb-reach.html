@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Thumb reach</title>
+<link rel="stylesheet" href="../kit/font.css">
+<link rel="stylesheet" href="../kit/tokens.css">
+<script src="../kit/chess.js"></script>
+<script src="../kit/kit.js"></script>
+<script src="../kit/games.js"></script>
+<style>
+  .finger { position: absolute; width: 46px; height: 46px; border-radius: 50%; background: rgba(120,130,150,0.22); box-shadow: 0 0 0 1.5px rgba(120,130,150,0.35); pointer-events: none; }
+  .movepill { position: absolute; left: 50%; top: 101px; transform: translateX(-50%); height: 36px; padding: 0 16px; border-radius: 18px; display: flex; align-items: center; gap: 10px;
+    font-size: 15px; white-space: nowrap; z-index: 20; transition: opacity 120ms ease; }
+  .movepill b { font-weight: 600; font-size: 17px; letter-spacing: -0.01em; }
+  .zone { position: absolute; inset: 0; pointer-events: none; z-index: 30; mix-blend-mode: multiply; opacity: .55;
+    background: radial-gradient(circle at 78% 104%, rgba(31,157,85,.55) 0 300px, rgba(232,170,40,.5) 300px 470px, rgba(200,55,45,.45) 470px); }
+  [data-theme="dark"] .zone { mix-blend-mode: screen; opacity: .35; }
+  .zlabel { position: absolute; z-index: 31; font-size: 12px; font-weight: 600; padding: 3px 8px; border-radius: 8px; background: var(--sheet); color: var(--ink); box-shadow: 0 1px 3px rgba(0,0,0,.15); }
+  .toggle { display: flex; align-items: center; justify-content: space-between; font-size: 14px; }
+</style>
+</head>
+<body>
+<script>
+const SANS = GAMES.qgd.slice(0, 10);
+const opts = { liftY: 44, pill: true };
+
+function screen(phone, o = {}) {
+  const c = o.chess || LX.chessAfter(SANS);
+  const R = LX.game(phone, { chess: c, boardY: o.boardY, title: 'Your move', subtitle: 'Rapid · 15+10 · Rated',
+    opp: { name: 'theo', rating: 1688, ms: 701000 }, me: { name: 'hashir', rating: 1702, ms: 655000, run: true }, bar: o.bar });
+  return { c, R };
+}
+function pill(phone) {
+  const p = LX.el(`<div class="movepill well accent" aria-live="polite" style="opacity:0"></div>`); phone.append(p); return p;
+}
+const NAME = { p: 'Pawn', n: 'Knight', b: 'Bishop', r: 'Rook', q: 'Queen', k: 'King' };
+function describe(c, from, to) {
+  const m = c.moves({ square: from, verbose: true }).find((x) => x.to === to); if (!m) return '';
+  const what = m.flags.includes('k') ? 'Castle short' : m.flags.includes('q') ? 'Castle long'
+    : `${NAME[m.piece]} ${m.captured ? 'takes ' + NAME[m.captured].toLowerCase() + ' on' : 'to'} ${to}`;
+  return `<b>${m.san}</b><span>${what}</span>`;
+}
+
+LX.viewer({
+  num: 'Experiment 04', title: 'Thumb reach',
+  intro: 'On a tall phone held in one hand, the top two ranks are a stretch and the finger covers the square you are aiming at. Two small changes: the dragged piece rides above your finger, and a pill above the board names the move before you let go.',
+  extra: `<div class="toggle"><span>Piece rides above finger</span>${LX.seg(['On', 'Off'], 'On', 'Lift')}</div>`,
+  after(page, show) {
+    page.querySelectorAll('.seg button').forEach((b) => b.onclick = () => {
+      page.querySelectorAll('.seg button').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+      opts.liftY = b.textContent === 'On' ? 44 : 0; show('play');
+    });
+  },
+  scenes: [
+    { id: 'play', label: 'Play it', note: 'Drag a piece up the board. It floats 44 px above your fingertip and the pill names the move. Turn the lift off to feel the difference.',
+      render(phone, ctx) {
+        const { c, R } = screen(phone);
+        if (ctx.still) return;
+        const p = pill(phone);
+        LX.match(R, { chess: c, me: 'w', times: { w: 655000, b: 701000 }, inc: 10000, ctx, liftY: opts.liftY,
+          onDrag: (from, to) => { const on = !!(from && to); p.style.opacity = on ? 1 : 0; R.strip.style.opacity = on ? 0 : 1; if (on) p.innerHTML = describe(c, from, to); },
+          onClock: (t, turn) => { LX.setClock(R.meClock, t.w, turn === 'w' ? 'run' : ''); LX.setClock(R.oppClock, t.b, turn === 'b' ? 'run' : ''); } });
+      } },
+    { id: 'drag', label: 'Mid-drag', note: 'The knight from g1 heading for f3. The finger is a full square below the piece, so you see the piece, the ring on the target, and the name of the move where the move list usually sits.',
+      render(phone) {
+        const { c, R } = screen(phone);
+        const b = R.board, s = b.sq;
+        b.mark({ last: LX.lastMove(c), sel: 'g1', targets: c.moves({ square: 'g1', verbose: true }).map((m) => m.to), hover: 'f3' });
+        const e = b.pieces.get('g1'); const t = b.xy('f3');
+        const px = t.x + s * 0.12, py = t.y + s * 0.1;
+        e.classList.add('lift'); e.style.zIndex = 9; e.style.transform = `translate(${px}px,${py}px) scale(1.15)`;
+        const f = LX.el('<span class="finger"></span>'); f.style.left = (8 + px + s / 2 - 23) + 'px'; f.style.top = (196 + py + s / 2 + 44 - 23) + 'px'; phone.append(f);
+        const p = pill(phone); p.innerHTML = describe(c, 'g1', 'f3'); p.style.opacity = 1; R.strip.style.opacity = 0;
+      } },
+    { id: 'reach', label: 'Reach map', note: 'Right thumb, phone in one hand. Green is easy, amber is a stretch, red needs a grip change. Ranks 7 and 8 and the opponent’s clock sit in red; the action keys are already in green.',
+      render(phone) {
+        screen(phone);
+        phone.append(LX.el('<div class="zone"></div>'));
+        phone.append(LX.el(`<span class="zlabel" style="left:250px;top:720px">Easy</span>`));
+        phone.append(LX.el(`<span class="zlabel" style="left:130px;top:470px">Stretch</span>`));
+        phone.append(LX.el(`<span class="zlabel" style="left:24px;top:238px">Grip change</span>`));
+      } },
+    { id: 'low', label: 'Lower board', note: 'An alternative to test against the standard layout: the action keys fold into one More key beside your clock, so the board drops 76 px and rank 8 moves out of the red zone. Draw, Resign and Chat move into More.',
+      render(phone) {
+        const { R } = screen(phone, { boardY: 272, bar: false });
+        R.strip.style.top = '164px';
+        R.meRow.querySelector('[data-r=clock]').insertAdjacentHTML('afterend', `<button class="key round" style="width:44px;height:44px;margin-left:2px" aria-label="More">${LX.icon('more', 20)}</button>`);
+        phone.append(LX.el(`<div class="abs" style="left:24px;right:24px;top:${272 + 374 + 84}px;display:flex;justify-content:center;gap:28px" class="sub"><span class="sub">Draw, Resign and Chat are in More</span></div>`));
+      } },
+    { id: 'lowzone', label: 'Lower board, reach map', note: 'The same map over the lower layout. Rank 8 now starts in amber.',
+      render(phone) {
+        const { R } = screen(phone, { boardY: 272, bar: false });
+        R.strip.style.top = '164px';
+        R.meRow.querySelector('[data-r=clock]').insertAdjacentHTML('afterend', `<button class="key round" style="width:44px;height:44px;margin-left:2px" aria-label="More">${LX.icon('more', 20)}</button>`);
+        phone.append(LX.el('<div class="zone"></div>'));
+      } },
+  ],
+});
+</script>
+</body>
+</html>

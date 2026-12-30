@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Home slot, pushed further</title>
+<link rel="stylesheet" href="../kit/font.css">
+<link rel="stylesheet" href="../kit/tokens.css">
+<script src="../kit/chess.js"></script>
+<script src="../kit/kit.js"></script>
+<script src="../kit/games.js"></script>
+<script src="../kit/home.js"></script>
+<style>
+  .mini { flex: none; width: 52px; height: 52px; border-radius: 8px; overflow: hidden; position: relative; }
+  .ringwrap { position: relative; width: 40px; height: 40px; flex: none; }
+  .ringwrap svg { position: absolute; inset: -4px; }
+  .stackcard { position: absolute; left: 20px; right: 20px; height: 70px; border-radius: 18px; }
+  .pagedots { position: absolute; left: 0; right: 0; display: flex; gap: 5px; justify-content: center; }
+  .pagedots i { width: 5px; height: 5px; border-radius: 50%; background: var(--ink3); }
+  .pagedots i.on { background: var(--ink); }
+  .live { background: var(--pkey-face) !important; color: var(--on-accent); box-shadow: inset 0 1px 0 var(--pkey-hl), 0 0 0 1px var(--pkey-ring), 0 5px 0 0 var(--pkey-side), 0 7px 3px var(--pkey-contact), 0 11px 14px var(--pkey-amb) !important; }
+  .live .sub { color: rgba(255,255,255,.78); }
+</style>
+</head>
+<body>
+<script>
+function mini(sans, size = 52) {
+  const host = LX.el(`<div class="mini"></div>`);
+  const b = new LX.Board(host, { size, fen: LX.chessAfter(sans).fen(), coords: false, radius: 0 });
+  b.el.style.height = size + 'px'; b.base.style.display = 'none';
+  const c = LX.chessAfter(sans); b.mark({ last: LX.lastMove(c) });
+  return host;
+}
+function placeMini(R, sans) {
+  const holder = R.slot.querySelector('[data-mini]'); if (holder) holder.replaceWith(mini(sans));
+}
+function ring(name, frac) {
+  const C = 2 * Math.PI * 22;
+  return `<span class="ringwrap">${LX.avatar(name, 40)}<svg width="48" height="48" viewBox="0 0 48 48"><circle cx="24" cy="24" r="22" fill="none" stroke="var(--line)" stroke-width="2.5"/>
+    <circle cx="24" cy="24" r="22" fill="none" stroke="var(--pkey-face)" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - frac)}" transform="rotate(-90 24 24)" data-ring/></svg></span>`;
+}
+
+const SLOTS = {
+  resume: () => `<div class="well live" style="height:70px;border-radius:18px;display:flex;align-items:center;gap:12px;padding:0 14px 0 9px">
+      <span data-mini></span><div style="flex:1;min-width:0"><div style="font-weight:600;font-size:16px">Back to your game</div><div class="sub tnum" style="margin-top:3px">vs mary · your move · <b data-t style="font-weight:600;color:#fff">4:12</b> left</div></div>${LX.icon('arrow', 22, 1.8)}</div>`,
+  waiting: () => LX.slotCard({ avatar: ring('zara', 0.7), title: 'zara wants to play', sub: '10+5 Rated · <span class="tnum" data-left>0:42</span> left',
+    action: '<button class="key primary small" style="height:38px">Play</button>' }),
+  corr: () => LX.slotCard({ avatar: '<span data-mini></span>', title: 'Your move vs danny_k', sub: 'Correspondence · 6 hours left', action: '<button class="key primary small" style="height:38px">Move</button>' }),
+};
+
+LX.viewer({
+  num: 'Experiment 10', title: 'Home slot, pushed further',
+  intro: 'The handoff gives Home one slot card that shows the most important thing: a friend waiting, your correspondence move, or your last game. This experiment tries four more things that slot could do: bring you back to a live game, show how long a challenge lasts, stack when several things wait, and show the position at a glance.',
+  scenes: [
+    { id: 'resume', label: 'Back to a live game', note: 'If you leave the app mid-game, the slot becomes a blue key with the position and your running clock. One tap and you are back. It outranks everything else.',
+      render(phone, ctx) {
+        const R = LX.home(phone, { slot: SLOTS.resume() }); placeMini(R, GAMES.italian.slice(0, 14));
+        if (ctx.still) return; let ms = 252000; const t = R.slot.querySelector('[data-t]');
+        ctx.every(100, () => { ms -= 100; t.textContent = LX.fmt(ms); });
+      } },
+    { id: 'waiting', label: 'Challenge with a timer', note: 'A friend’s challenge expires, so the ring around their avatar drains and the time left is in the line under their name. Swipe the card away to say not now; zara isn’t told, the challenge just runs out.',
+      render(phone, ctx) {
+        const R = LX.home(phone, { slot: SLOTS.waiting() });
+        if (ctx.still) return; let s = 42; const C = 2 * Math.PI * 22, r = R.slot.querySelector('[data-ring]'), l = R.slot.querySelector('[data-left]');
+        ctx.every(1000, () => { s = Math.max(0, s - 1); l.textContent = '0:' + String(s).padStart(2, '0'); r.style.transition = 'stroke-dashoffset 1s linear'; r.setAttribute('stroke-dashoffset', C * (1 - s / 60)); });
+      } },
+    { id: 'stack', label: 'Several things waiting', note: 'When more than one thing waits, the next cards peek out under the first, and dots say how many. Swipe the slot sideways to go through them; the order is friend waiting, your move, then last game.',
+      render(phone, ctx) {
+        const R = LX.home(phone, { slot: SLOTS.waiting(), slotH: 80 });
+        R.slot.style.zIndex = 3;
+        phone.insertBefore(LX.el(`<div class="stackcard well" style="top:300px;left:34px;right:34px;opacity:.75;z-index:1"></div>`), R.slot);
+        phone.insertBefore(LX.el(`<div class="stackcard well" style="top:294px;left:27px;right:27px;opacity:.9;z-index:2"></div>`), R.slot);
+        phone.append(LX.el(`<div class="pagedots" style="top:372px"><i class="on"></i><i></i><i></i></div>`));
+        if (ctx.still) return;
+        const order = ['waiting', 'corr', 'last']; let i = 0;
+        ctx.every(2600, () => {
+          i = (i + 1) % 3;
+          const html = order[i] === 'last' ? LX.slotCard({ who: 'kestrel', title: 'You beat kestrel', sub: '15+10 · Rated <span style="color:var(--good)">+6</span> · 2h ago', action: '<button class="key primary small" style="height:38px">Rematch</button>' }) : SLOTS[order[i]]();
+          R.slot.animate([{ transform: 'none', opacity: 1 }, { transform: 'translateX(-40px)', opacity: 0 }], { duration: 160, easing: 'ease-in' }).finished.then(() => {
+            R.slot.innerHTML = html; if (order[i] === 'corr') placeMini(R, GAMES.london.slice(0, 15));
+            R.slot.animate([{ transform: 'translateX(40px)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 220, easing: LX.ease.out });
+            phone.querySelectorAll('.pagedots i').forEach((d, k) => d.classList.toggle('on', k === i));
+          });
+        });
+      } },
+    { id: 'corr', label: 'Position at a glance', note: 'For a correspondence move, a thumbnail of the board replaces the avatar, so you can think about it before you open the game.',
+      render(phone) { const R = LX.home(phone, { slot: SLOTS.corr() }); placeMini(R, GAMES.london.slice(0, 15)); } },
+  ],
+});
+</script>
+</body>
+</html>

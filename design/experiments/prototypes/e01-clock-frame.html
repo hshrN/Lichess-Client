@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Clock frame</title>
+<link rel="stylesheet" href="../kit/font.css">
+<link rel="stylesheet" href="../kit/tokens.css">
+<script src="../kit/chess.js"></script>
+<script src="../kit/kit.js"></script>
+<script src="../kit/games.js"></script>
+<style>
+  /* Rails: a sunk track along the top and bottom edge of the board. The lit fill is the time left. */
+  .rail { position: absolute; left: 8px; width: 374px; height: 12px; border-radius: 6px; }
+  .rail .fill { position: absolute; left: 2px; top: 2px; bottom: 2px; border-radius: 4px; background: var(--ink3); opacity: .55;
+    transition: background-color 200ms ease, opacity 200ms ease; }
+  .rail.run .fill { background: var(--pkey-face); opacity: 1; box-shadow: 0 0 10px color-mix(in srgb, var(--pkey-face) 55%, transparent); }
+  .rail.low .fill { background: var(--warn); opacity: 1; box-shadow: 0 0 10px color-mix(in srgb, var(--warn) 50%, transparent); }
+  .rail .tick { position: absolute; top: 3px; bottom: 3px; width: 1px; background: var(--well-edge); }
+  [data-theme="dark"] .rail .tick { background: rgba(255,255,255,0.06); }
+  .big { font-size: 34px; font-weight: 500; letter-spacing: -0.035em; font-feature-settings: 'tnum'; color: var(--ink2); line-height: 1; }
+  .big.run { color: var(--accent); font-weight: 600; }
+  .big.low { color: var(--warn); font-weight: 600; }
+  .inc { position: absolute; height: 22px; padding: 0 8px; border-radius: 11px; font-size: 12px; font-weight: 600; display: flex; align-items: center; }
+  @keyframes pulse { 0%,100% { opacity: 1 } 50% { opacity: .55 } }
+  .rail.low.beat .fill { animation: pulse 1s ease-in-out infinite; }
+  @media (prefers-reduced-motion: reduce) { .rail.low.beat .fill { animation: none; } }
+</style>
+</head>
+<body>
+<script>
+const BASE = 10 * 60000, INC = 5000;
+
+function frame(phone, o) {
+  const c = o.chess;
+  const R = LX.game(phone, { chess: c, title: o.title, subtitle: 'Rapid · 10+5 · Rated', clocks: false, boardY: 214,
+    opp: { name: 'mary', rating: 1745, note: o.oppNote || '' }, me: { name: 'hashir', rating: 1702, note: o.meNote || '' } });
+  // move the rows to make room for the rails
+  R.oppRow.style.top = '146px'; R.meRow.style.top = '622px';
+  const mk = (row, y) => {
+    const big = LX.el('<div class="big" aria-live="off"></div>'); row.append(big);
+    const rail = LX.el(`<div class="rail well" style="top:${y}px" role="progressbar" aria-valuemin="0" aria-valuemax="100"><div class="fill"></div></div>`);
+    for (let m = 1; m < 10; m++) rail.append(LX.el(`<span class="tick" style="left:${2 + m * 37}px"></span>`));
+    phone.append(rail);
+    return { big, rail, fill: rail.querySelector('.fill') };
+  };
+  const opp = mk(R.oppRow, 196), me = mk(R.meRow, 602);
+  const set = (side, ms, state) => {
+    side.big.textContent = LX.fmt(ms);
+    side.big.className = 'big' + (state ? ' ' + state : '');
+    side.rail.className = 'rail well' + (state ? ' ' + state : '') + (state === 'low' && !LX.still ? ' beat' : '');
+    const frac = Math.max(0, Math.min(1, ms / BASE));
+    side.fill.style.width = `calc(${frac} * (100% - 4px))`;
+    side.rail.setAttribute('aria-valuenow', Math.round(frac * 100));
+    side.rail.setAttribute('aria-label', 'Time left ' + LX.fmt(ms));
+  };
+  const state = (ms, running) => (ms < 60000 ? (running ? 'low' : '') : running ? 'run' : '');
+  const show = (t, turn) => {
+    const mine = 'w';
+    set(me, t[mine], state(t[mine], turn === mine));
+    set(opp, t.b, state(t.b, turn === 'b'));
+  };
+  return { R, opp, me, show };
+}
+function incChip(phone, side, ms) {
+  const frac = Math.min(1, ms / BASE);
+  const x = 8 + 2 + frac * 370;
+  const y = parseFloat(side.rail.style.top);
+  const chip = LX.el(`<span class="inc well accent" style="left:${Math.min(340, x - 4)}px;top:${y - 30}px">+5s</span>`);
+  phone.append(chip);
+  return chip;
+}
+
+const sceneGame = (sans, extra = {}) => LX.chessAfter(sans);
+
+LX.viewer({
+  num: 'Experiment 01', title: 'Clock frame',
+  intro: 'Time lives on two rails that run along the board edges: yours below, theirs above. The lit rail is the side to move, so you can tell whose turn it is without reading a number.',
+  scenes: [
+    { id: 'play', label: 'Play it (1:30 each)', note: 'Make moves. Your rail lights while you think, drains, and turns red under a minute. Each move adds 5 seconds.',
+      render(phone, ctx) {
+        const c = LX.chessAfter(GAMES.qgd.slice(0, 10));
+        const F = frame(phone, { chess: c, title: 'Your move' });
+        const times = { w: 90000, b: 85000 };
+        F.show(times, 'w');
+        if (ctx.still) return;
+        const M = LX.match(F.R, { chess: c, me: 'w', times, inc: INC, ctx,
+          onClock: (t, turn) => { F.show(t, turn); F.R.header.querySelector('[data-r=title]').textContent = turn === 'w' ? 'Your move' : 'mary to move'; },
+          onMove: (m, who) => { const side = who === 'w' ? F.me : F.opp; const ch = incChip(phone, side, M.times[who]);
+            ch.animate([{ transform: 'translateY(6px)', opacity: 0 }, { transform: 'translateY(0)', opacity: 1, offset: .25 }, { opacity: 1, offset: .75 }, { transform: 'translateY(-8px)', opacity: 0 }], { duration: 1100, easing: 'ease-out', fill: 'forwards' }).finished.then(() => ch.remove()); },
+          onEnd: (reason, winner) => { F.R.header.querySelector('[data-r=title]').textContent = reason === 'time' ? (winner === 'w' ? 'mary ran out of time' : 'You ran out of time') : 'Game over'; } });
+      } },
+    { id: 'your', label: 'Your move', note: 'Your rail is lit and draining. Theirs is grey and stays put.',
+      render(phone) { const c = LX.chessAfter(GAMES.qgd.slice(0, 18)); const F = frame(phone, { chess: c, title: 'Your move' }); F.show({ w: 492000, b: 521000 }, 'w'); } },
+    { id: 'their', label: 'Their move', note: 'The light jumps to the top rail the moment your move lands.',
+      render(phone) { const c = LX.chessAfter(GAMES.qgd.slice(0, 19)); const F = frame(phone, { chess: c, title: 'mary to move' }); F.show({ w: 497000, b: 521000 }, 'b'); } },
+    { id: 'increment', label: 'Increment lands', note: 'Right after you move, the 5 seconds you earned show as a chip over your rail and the fill grows by that much.',
+      render(phone) { const c = LX.chessAfter(GAMES.qgd.slice(0, 21)); const F = frame(phone, { chess: c, title: 'mary to move' }); const t = { w: 386000, b: 402000 }; F.show(t, 'b'); incChip(phone, F.me, t.w); } },
+    { id: 'low', label: 'Under a minute', note: 'Under a minute the running rail and number turn red and the fill beats once a second. Under 10 seconds the number shows tenths.',
+      render(phone) { const c = LX.chessAfter(GAMES.italian.slice(0, 24)); const F = frame(phone, { chess: c, title: 'Your move', oppNote: '' }); F.show({ w: 41000, b: 203000 }, 'w'); } },
+    { id: 'flag', label: 'Out of time', note: 'An empty rail is the result. The result card rises out of the board edge and keeps the rail visible above it.',
+      render(phone) {
+        const c = LX.chessAfter(GAMES.italian.slice(0, 26)); const F = frame(phone, { chess: c, title: 'You won on time', oppNote: 'Out of time' });
+        F.show({ w: 112000, b: 0 }, null); F.R.board.mark({});
+        F.R.bar.remove();
+        phone.append(LX.el(`<div class="abs" style="left:16px;right:16px;bottom:${LX.BOTTOM + 10}px;display:flex;flex-direction:column;gap:14px">
+          <div style="display:flex;align-items:center;justify-content:space-between;padding:0 4px"><span style="font-size:17px;font-weight:600">You won</span><span class="well tag accent">1702 → 1709</span></div>
+          <div style="display:flex;gap:10px">${LX.key('New game', '', 'style="flex:1"')}${LX.key('Rematch', 'primary', 'style="flex:1.6"')}</div></div>`));
+      } },
+  ],
+});
+</script>
+</body>
+</html>

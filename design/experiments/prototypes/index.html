@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lichess Rapid · design experiments</title>
+<meta name="claude:search" content="A gallery of twelve working mobile chess app prototypes for a Rapid-first chess client: clocks, piece motion, premoves, practice, daily puzzle, progress maps, board finishes and an app icon. Each card opens an interactive phone mock-up with light and dark scenes. Blue tactile board with classic pieces.">
+<link rel="stylesheet" href="../kit/font.css">
+<link rel="stylesheet" href="../kit/tokens.css">
+<script src="../kit/kit.js"></script>
+<style>
+  body { padding: 40px clamp(16px, 4vw, 56px) 64px; max-width: 1240px; margin: 0 auto; }
+  header { display: flex; align-items: flex-end; gap: 16px; flex-wrap: wrap; margin-bottom: 28px; }
+  header h1 { font-size: 30px; letter-spacing: -0.03em; margin: 0; flex: 1; min-width: 260px; }
+  header p { margin: 8px 0 0; color: var(--ink2); font-size: 15px; line-height: 1.5; max-width: 640px; }
+  .pick { margin: 0 0 28px; padding: 16px 18px; border-radius: 16px; font-size: 15px; line-height: 1.5; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 22px; }
+  a.card { display: block; text-decoration: none; color: var(--ink); padding: 14px; border-radius: 20px; box-shadow: 0 0 0 1px var(--line); transition: box-shadow 140ms ease; }
+  a.card:hover, a.card:focus-visible { box-shadow: 0 0 0 2px var(--accent); outline: none; }
+  .shots { display: flex; gap: 8px; }
+  .shots img { width: calc(50% - 4px); aspect-ratio: 390/844; border-radius: 14px; display: block; background: var(--bg); box-shadow: 0 0 0 1px var(--line); }
+  .num { font-size: 12px; color: var(--ink2); margin-top: 12px; font-feature-settings: 'tnum'; }
+  .ttl { font-size: 17px; font-weight: 600; margin-top: 2px; letter-spacing: -0.01em; }
+  .one { font-size: 14px; color: var(--ink2); margin-top: 4px; line-height: 1.45; }
+  footer { margin-top: 40px; font-size: 13px; color: var(--ink2); line-height: 1.6; }
+  footer a { color: var(--accent); }
+</style>
+</head>
+<body>
+<script>
+const X = [
+  ['e01-clock-frame', 'Clock frame', 'Time on two rails along the board, coloured only for the side to move.', ['your', 'low']],
+  ['e02-move-feel', 'Move feel', 'Lift, drop, capture and check, with a haptic for each.', ['lift', 'capture']],
+  ['e03-start-and-end', 'Start and end of a game', 'From tapping a time to the board arriving, and the result sheet.', ['found', 'result']],
+  ['e04-thumb-reach', 'Thumb reach', 'A piece that rides above your finger, and a board set low for one hand.', ['drag', 'low']],
+  ['e05-premove-and-send', 'Premoves and send', 'A visible premove queue, and correspondence moves you stage before sending.', ['queue', 'corr']],
+  ['e06-look-back', 'Look back', 'Earlier positions drained of colour so they never look live.', ['past', 'moved']],
+  ['e07-maia-practice', 'Practice against Maia', 'A human-like opponent at your level, with hints.', ['start', 'hint']],
+  ['e08-daily-puzzle', 'Daily puzzle and streak', 'One puzzle a day, a quiet tag on Home and a forgiving streak.', ['home', 'solved']],
+  ['e09-progress-maps', 'Progress maps', 'A tactics web and an opening map that show what to work on.', ['overview', 'openings']],
+  ['e10-home-slot', 'Home slot, pushed further', 'Back to a live game, challenges that expire, stacked cards.', ['resume', 'stack']],
+  ['e11-board-finish', 'Board finish', 'Enamel, clay, linen, brushed or flat, on the same blue.', ['picker', 'clay']],
+  ['e12-app-icon', 'App icon', 'The Cburnett knight riding a wave, in every version and size.', ['icons', 'home']],
+];
+const t = LX.theme;
+document.body.append(LX.el(`<header><div style="flex:1;min-width:260px"><h1>Lichess Rapid · design experiments</h1>
+  <p>Twelve working prototypes on the Tactile plus system. Open one, play it, switch scenes on the left. Briefs are in EXPERIMENTS.md.</p></div>
+  <a class="key small" href="?theme=${t === 'dark' ? 'light' : 'dark'}">${LX.icon(t === 'dark' ? 'sun' : 'moon', 16, 1.8)}${t === 'dark' ? 'Light' : 'Dark'}</a></header>`));
+document.body.append(LX.el(`<div class="pick well"><b>Try first:</b> Move feel. It changes every move of every game, needs no new screen, and is the cheapest to build.</div>`));
+const g = LX.el('<div class="grid"></div>');
+X.forEach(([f, ttl, one, sc], i) => g.append(LX.el(`<a class="card" href="${f}.html?theme=${t}">
+  <div class="shots">${sc.map((s) => `<img loading="lazy" alt="" src="../renders/${f}--${s}--${t}.png">`).join('')}</div>
+  <div class="num">E${String(i + 1).padStart(2, '0')}</div><div class="ttl">${ttl}</div><div class="one">${one}</div></a>`)));
+document.body.append(g);
+document.body.append(LX.el(`<footer>Chess pieces by Colin M.L. Burnett (Cburnett), from Wikimedia Commons, used under the BSD licence. Geist font under the SIL Open Font License. chess.js under the BSD 2-Clause licence. No Lichess logo or lila code is used. See LICENSES.md.</footer>`));
+</script>
+</body>
+</html>

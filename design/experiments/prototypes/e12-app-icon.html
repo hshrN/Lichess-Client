@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>App icon</title>
+<link rel="stylesheet" href="../kit/font.css">
+<link rel="stylesheet" href="../kit/tokens.css">
+<script src="../kit/chess.js"></script>
+<script src="../kit/kit.js"></script>
+<style>
+  .ic { display: block; }
+  .lbl { font-size: 13px; color: var(--ink2); text-align: center; margin-top: 8px; }
+  .grid2 { position: absolute; left: 24px; right: 24px; display: grid; grid-template-columns: 1fr 1fr; gap: 26px 22px; justify-items: center; }
+  .wall { position: absolute; inset: 0; }
+  .homegrid { position: absolute; left: 26px; right: 26px; top: 120px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 26px 0; justify-items: center; }
+  .app { display: flex; flex-direction: column; align-items: center; gap: 6px; font-size: 11.5px; width: 76px; }
+  .gen { width: 62px; height: 62px; border-radius: 15px; display: flex; align-items: center; justify-content: center; color: #fff; }
+  .dock { position: absolute; left: 14px; right: 14px; bottom: 22px; height: 92px; border-radius: 32px; display: flex; justify-content: space-around; align-items: center;
+    background: rgba(255,255,255,0.28); backdrop-filter: blur(20px); }
+</style>
+</head>
+<body>
+<script>
+/* The icon is drawn in one 100×100 SVG so it scales to every size from one file. The knight is the Cburnett knight
+   (BSD, Colin M.L. Burnett), recoloured; the wave is drawn for this icon. No Lichess mark is used. */
+const KN = `<path d="M22 10c10.5 1 16.5 8 16 29H15c0-9 10-6.5 8-21"/><path d="M24 18c.38 2.91-5.55 7.37-8 9-3 2-2.82 4.34-5 4-1.042-.94 1.41-3.04 0-3-1 0 .19 1.23-1 2-1 0-4.003 1-4-4 0-2 6-12 6-12s1.89-1.9 2-3.5c-.73-.994-.5-2-.5-3 1-1 3 2.5 3 2.5h2s.78-1.992 2.5-3c1 0 1 3 1 3"/>`;
+const KN_EYE = `<path d="M9.5 25.5a.5.5 0 1 1-1 0 .5.5 0 1 1 1 0m5.433-9.75a.5 1.5 30 1 1-.866-.5.5 1.5 30 1 1 .866.5"/>`;
+
+const VAR = {
+  blue:   { bg: ['#4C78E6', '#1E3F9E'], back: '#6F95F0', wave: ['#EAF1FF', '#AFC6F7'], barrel: '#2C52B8', foam: '#FFFFFF', kn: '#FFFFFF', line: '#0F1F4F' },
+  light:  { bg: ['#FFFFFF', '#E3EBF8'], back: '#C9D7F2', wave: ['#4C78E6', '#2348B0'], barrel: '#1B3A8E', foam: '#E9F0FF', kn: '#FFFFFF', line: '#0F1F4F' },
+  dark:   { bg: ['#1A2030', '#090C14'], back: '#22304F', wave: ['#5B82EA', '#2A4BA6'], barrel: '#18295A', foam: '#C9D8FF', kn: '#F2F2F4', line: '#090C14' },
+  tinted: { bg: ['#2A2A2E', '#0E0E10'], back: '#3A3A40', wave: ['#D9D9DE', '#9A9AA2'], barrel: '#55555C', foam: '#FFFFFF', kn: '#FFFFFF', line: '#0E0E10' },
+};
+
+function icon(size, v = 'blue', o = {}) {
+  const c = VAR[v], id = 'i' + Math.random().toString(36).slice(2, 7);
+  const r = o.circle ? 50 : 22.4;
+  return `<svg class="ic" width="${size}" height="${size}" viewBox="0 0 100 100" role="img" aria-label="App icon, a knight riding a wave">
+    <defs>
+      <linearGradient id="${id}b" x1="0" y1="0" x2="0.4" y2="1"><stop offset="0" stop-color="${c.bg[0]}"/><stop offset="1" stop-color="${c.bg[1]}"/></linearGradient>
+      <linearGradient id="${id}w" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${c.wave[0]}"/><stop offset="1" stop-color="${c.wave[1]}"/></linearGradient>
+      <clipPath id="${id}c"><rect width="100" height="100" rx="${r}"/></clipPath>
+    </defs>
+    <g clip-path="url(#${id}c)">
+      <rect width="100" height="100" fill="url(#${id}b)"/>
+      <path d="M0 78 C22 70 40 74 58 68 C74 63 88 66 100 60 V100 H0 Z" fill="${c.back}" opacity=".55"/>
+      <!-- the wave: rises from the right, crests at the upper left and curls over the barrel -->
+      <path d="M100 58 C84 60 70 54 56 44 C44 35 34 24 22 24 C12 24 7 33 10 41 C12 47 19 48 22 44 C24 41 22 37 19 38
+               C27 44 28 56 18 66 C12 72 5 75 0 76 V100 H100 Z" fill="url(#${id}w)"/>
+      <path d="M19 38 C27 44 28 56 18 66 C24 58 25 47 19 38 Z" fill="${c.barrel}" opacity=".55"/>
+      <path d="M100 58 C84 60 70 54 56 44 C44 35 34 24 22 24 C12 24 7 33 10 41" fill="none" stroke="${c.foam}" stroke-width="2.4" stroke-linecap="round"/>
+      <g transform="translate(${o.kx || 61} ${o.ky || 55}) rotate(${o.kr == null ? 14 : o.kr}) scale(${o.ks || 1.12}) translate(-26.5 -39)" stroke="${c.line}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" fill="${c.kn}">${KN}<g fill="${c.line}" stroke="none">${KN_EYE}</g></g>
+      <path d="M42 60 C50 55 60 58 68 56 C74 54.5 80 56 86 54" fill="none" stroke="${c.foam}" stroke-width="2.4" stroke-linecap="round"/>
+      <path d="M44 74 C60 68 76 72 100 66" fill="none" stroke="${c.foam}" stroke-width="1.4" stroke-linecap="round" opacity=".55"/>
+    </g>
+  </svg>`;
+}
+
+const GEN = [['#34C17B', 'M7 12h10M12 7v10'], ['#F59E0B', 'M5 12a7 7 0 1 0 14 0a7 7 0 1 0-14 0'], ['#8B5CF6', 'M6 7h12v10H6z'], ['#EF4444', 'M12 5l7 14H5z'],
+  ['#0EA5E9', 'M5 9h14M5 15h14'], ['#64748B', 'M8 6v12M16 6v12'], ['#EC4899', 'M6 18L18 6M6 6l12 12'], ['#14B8A6', 'M12 5v14M5 12h14']];
+const NAMES = ['Notes', 'Timer', 'Files', 'Tasks', 'Weather', 'Books', 'Draw', 'Health'];
+const gen = (i) => `<span class="gen" style="background:${GEN[i % 8][0]}"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><path d="${GEN[i % 8][1]}"/></svg></span>`;
+
+function homeScreen(phone, dark, android) {
+  phone.append(LX.el(`<div class="wall" style="background:${dark ? 'radial-gradient(120% 80% at 20% 10%, #1B2A55, #05070D)' : 'radial-gradient(120% 80% at 20% 10%, #CFDBF6, #7F9CC9)'}"></div>`));
+  phone.append(LX.el(`<div class="abs tnum" style="left:0;right:0;top:56px;text-align:center;font-size:15px;font-weight:600;color:${dark ? '#fff' : '#0B1530'}">9:41</div>`));
+  const g = LX.el(`<div class="homegrid"></div>`);
+  for (let i = 0; i < 16; i++) {
+    const me = i === 5;
+    const name = me ? 'Rapid' : NAMES[i % 8];
+    const ic = me ? icon(62, dark ? 'dark' : 'blue', { circle: android }) : gen(i).replace('border-radius:15px', '').replace('class="gen"', `class="gen" style="border-radius:${android ? 31 : 15}px;background:${GEN[i % 8][0]}"`);
+    g.append(LX.el(`<div class="app" style="color:${dark ? '#fff' : '#0B1530'}">${ic}<span>${name}</span></div>`));
+  }
+  phone.append(g);
+  phone.append(LX.el(`<div class="dock" style="${dark ? 'background:rgba(255,255,255,0.10)' : ''}">${[0, 2, 4, 6].map((i) => gen(i + 1)).join('')}</div>`));
+}
+
+LX.viewer({
+  num: 'Experiment 12', title: 'App icon',
+  intro: 'Your idea, the knight riding a wave, drawn without the Lichess logo. The knight is the same Cburnett knight the board uses, so the icon and the board are one family. One drawing makes every version: the default blue, a light one, a dark one, and the single-colour version phones ask for.',
+  scenes: [
+    { id: 'icons', label: 'Four versions', note: 'Blue is the default. Light and dark follow the phone’s appearance where the system allows it. Tinted is the one-colour version iOS and Android use when you theme your Home Screen.',
+      render(phone) {
+        phone.append(LX.el(`<div class="abs" style="left:24px;top:${LX.TOP + 6}px;font-size:28px;font-weight:600;letter-spacing:-.02em">Rapid icon</div>`));
+        const g = LX.el(`<div class="grid2" style="top:150px"></div>`);
+        [['blue', 'Blue'], ['light', 'Light'], ['dark', 'Dark'], ['tinted', 'Tinted']].forEach(([v, l]) => g.append(LX.el(`<div>${icon(150, v)}<div class="lbl">${l}</div></div>`)));
+        phone.append(g);
+        phone.append(LX.el(`<div class="abs ink2" style="left:24px;right:24px;top:600px;font-size:14px;line-height:1.5">The knight is the Cburnett knight from the board, recoloured. The wave breaks toward the left, so the knight rides it facing forward, the way it faces on the board.</div>`));
+      } },
+    { id: 'sizes', label: 'Small sizes', note: 'The icon has to read at the size of a notification and a settings row. Below about 40 points the foam lines and the second swell drop out on their own because they are thin; the knight and the crest carry it.',
+      render(phone) {
+        phone.append(LX.el(`<div class="abs" style="left:24px;top:${LX.TOP + 6}px;font-size:28px;font-weight:600;letter-spacing:-.02em">At every size</div>`));
+        const row = (y, v) => phone.append(LX.el(`<div class="abs" style="left:24px;right:24px;top:${y}px;display:flex;align-items:flex-end;gap:16px">${[120, 60, 40, 29, 20].map((s) => `<div style="text-align:center">${icon(s, v)}<div class="lbl tnum">${s}</div></div>`).join('')}</div>`));
+        row(150, 'blue'); row(360, 'dark');
+        phone.append(LX.el(`<div class="abs" style="left:24px;right:24px;top:570px"><div class="well" style="height:64px;border-radius:16px;display:flex;align-items:center;gap:12px;padding:0 14px">${icon(38, 'blue')}<div><div style="font-weight:600;font-size:15px">mary moved</div><div class="ink2" style="font-size:13px">Your move · 6:28 left</div></div></div></div>`));
+      } },
+    { id: 'home', label: 'On an iPhone Home Screen', note: 'With invented apps around it, to judge how loud it is. It should be easy to find without being the loudest thing on the screen.', render: (p) => homeScreen(p, document.documentElement.dataset.theme === 'dark', false) },
+    { id: 'android', label: 'On Android', note: 'Android masks icons to the shape the phone uses. The drawing keeps the knight and the crest inside the safe circle, so a round mask cuts only sky and sea.', render: (p) => homeScreen(p, document.documentElement.dataset.theme === 'dark', true) },
+  ],
+});
+</script>
+</body>
+</html>
