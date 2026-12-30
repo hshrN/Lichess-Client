@@ -3,6 +3,7 @@ import SwiftUI
 struct FollowingChallengeView: View {
   @Bindable var model: LichessClientModel
   var showSettings: () -> Void
+  @State private var setupPlayer: LichessFollowedPlayer?
 
   private var filteredPlayers: [LichessFollowedPlayer] {
     let query = model.playerSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -62,7 +63,7 @@ struct FollowingChallengeView: View {
           Spacer()
 
           Button(
-            isPending ? "Cancel" : "10+5",
+            isPending ? "Cancel" : "Challenge",
             systemImage: isPending ? "xmark.circle" : "paperplane.fill"
           ) {
             if isPending {
@@ -70,9 +71,7 @@ struct FollowingChallengeView: View {
                 await model.cancelPendingDirectChallenge()
               }
             } else if model.isConfigured {
-              Task {
-                await model.challenge(player)
-              }
+              setupPlayer = player
             } else {
               showSettings()
             }
@@ -88,5 +87,18 @@ struct FollowingChallengeView: View {
     }
     .padding(16)
     .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 18))
+    .sheet(item: $setupPlayer) { player in
+      FriendChallengeSetupView(
+        player: player,
+        canSend: model.isConfigured && !model.isSendingDirectChallenge && !model.isCancellingDirectChallenge,
+        onSend: { preset in
+          // Clear the draft synchronously so a second tap cannot submit it again.
+          guard setupPlayer?.id == player.id else { return }
+          setupPlayer = nil
+          Task { await model.challenge(player, preset: preset) }
+        },
+        onCancel: { setupPlayer = nil }
+      )
+    }
   }
 }
