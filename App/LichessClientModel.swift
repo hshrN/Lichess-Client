@@ -76,6 +76,16 @@ final class LichessClientModel {
   var pendingDirectChallengeLabel: String?
   var pendingDirectChallengeKind: PendingDirectChallengeKind?
   var pendingDirectChallengeID: String?
+
+  struct OpenInvite {
+    let challenge: LichessResponse.OpenChallenge
+    let expiresAt: Date
+    let clock: String
+  }
+  private(set) var openInvite: OpenInvite?
+  private(set) var openInviteError: String?
+  private var openInviteOperation: UUID?
+  var isUpdatingOpenInvite: Bool { openInviteOperation != nil }
   var opponentPresenceMessage: String?
   var canClaimVictory = false
   var canClaimDraw = false
@@ -169,6 +179,7 @@ final class LichessClientModel {
         return
       }
       let tokenChanged = !accessToken.isEmpty && session.accessToken != accessToken
+      if session.username.caseInsensitiveCompare(accountUsername) != .orderedSame { clearOpenInvite() }
       sessionGeneration = UUID()
       followConsent.authorized(includePuzzles: includePuzzleScope, forUpgrade: forFollowUpgrade)
       accessToken = session.accessToken
@@ -198,6 +209,7 @@ final class LichessClientModel {
   }
 
   func signOut() async {
+    clearOpenInvite()
     sessionGeneration = UUID()
     followConsent.requireExplicitSignIn()
     following = []
@@ -213,6 +225,7 @@ final class LichessClientModel {
     }
 
     accessToken = ""
+    clearOpenInvite()
     followConsent = FollowConsent()
     accountUsername = ""
     LichessAuthStore.clearSession()
@@ -426,7 +439,66 @@ final class LichessClientModel {
 
   func createOpenChallenge(preset: SeekPreset, name: String? = nil) async throws -> LichessResponse.OpenChallenge {
     let request = try api.openChallengeRequest(preset: preset, name: name)
-    return try await apiClient.decoded(LichessResponse.OpenChallenge.self, for: request)
+    // Some responses omit a side-specific URL. Keep the existing response type;
+    // a general URL in a side slot means there is no distinct link to offer.
+    struct Links: Decodable, Sendable {
+      let id: String
+      let url: URL
+      let urlWhite: URL?
+      let urlBlack: URL?
+    }
+    let links = try await apiClient.decoded(Links.self, for: request)
+    return LichessResponse.OpenChallenge(id: links.id, url: links.url,
+                                        urlWhite: links.urlWhite ?? links.url,
+                                        urlBlack: links.urlBlack ?? links.url)
+  }
+
+  func prepareOpenInvite(preset: SeekPreset) async {
+    guard isConfigured, !isInGame, openInvite == nil, !isUpdatingOpenInvite else { return }
+    let operation = UUID()
+    openInviteOperation = operation
+    openInviteError = nil
+    defer { if openInviteOperation == operation { openInviteOperation = nil } }
+    do {
+      let challenge = try await createOpenChallenge(preset: preset)
+      // A gameStart or sign-out may have arrived while the POST was in flight.
+      guard openInviteOperation == operation, activeGame.id != challenge.id else { return }
+      openInvite = OpenInvite(challenge: challenge, expiresAt: Date().addingTimeInterval(24 * 60 * 60),
+                              clock: preset.title)
+    } catch {
+      if openInviteOperation == operation { openInviteError = error.localizedDescription }
+    }
+  }
+
+  func cancelOpenInvite() async {
+    guard isConfigured, let invite = openInvite, !isUpdatingOpenInvite else { return }
+    let operation = UUID()
+    openInviteOperation = operation
+    openInviteError = nil
+    defer { if openInviteOperation == operation { openInviteOperation = nil } }
+    do {
+      _ = try await apiClient.data(for: api.cancelChallengeRequest(challengeId: invite.challenge.id))
+      if openInviteOperation == operation { clearOpenInvite() }
+    } catch {
+      // Keep the links and cancellation control available when the server did not confirm.
+      if openInviteOperation == operation { openInviteError = error.localizedDescription }
+    }
+  }
+
+  func discardExpiredOpenInvite(at time: Date = Date()) {
+    guard let invite = openInvite, time >= invite.expiresAt, !isUpdatingOpenInvite else { return }
+    clearOpenInvite()
+  }
+
+  func finishOpenInviteIfMatching(gameID: String) {
+    guard openInvite?.challenge.id == gameID else { return }
+    clearOpenInvite()
+  }
+
+  private func clearOpenInvite() {
+    openInviteOperation = nil
+    openInvite = nil
+    openInviteError = nil
   }
 
   func challengeAI(level: Int, preset: SeekPreset) async throws -> LichessResponse.AIGame {
@@ -893,6 +965,7 @@ final class LichessClientModel {
     switch envelope.type {
     case "gameStart":
       guard let event = try? JSONDecoder().decode(GameStartEvent.self, from: data) else { return }
+      finishOpenInviteIfMatching(gameID: event.game.gameId)
       isSearching = false
       if let pendingDirectChallengeID {
         updateChallengeStatus(id: pendingDirectChallengeID, status: .accepted)

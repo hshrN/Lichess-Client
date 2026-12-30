@@ -81,6 +81,67 @@ final class LichessClientModelTests: XCTestCase {
     XCTAssertEqual(model.followingAccess, .available)
   }
 
+  func testOpenInviteUsesCasualEndpointAndKeepsDistinctLinks() async throws {
+    let trace = FriendsHTTPTrace()
+    let response = #"{"id":"aBc12345","url":"https://lichess.org/aBc12345","urlWhite":"https://lichess.org/aBc12345?color=white","urlBlack":"https://lichess.org/aBc12345?color=black"}"#
+    let model = fixtureModel(trace: trace, handler: { request in
+      XCTAssertEqual(request.httpMethod, "POST")
+      return (200, response)
+    }, authorize: { _ in throw CancellationError() })
+    let start = Date()
+    await model.prepareOpenInvite(preset: SeekPreset.defaults[0])
+    await model.prepareOpenInvite(preset: SeekPreset.defaults[1])
+    let invite = try XCTUnwrap(model.openInvite)
+    XCTAssertEqual(trace.paths, ["/api/challenge/open"])
+    XCTAssertEqual(invite.challenge.id, "aBc12345")
+    XCTAssertEqual(invite.challenge.urlWhite.query, "color=white")
+    XCTAssertEqual(invite.challenge.urlBlack.query, "color=black")
+    XCTAssertGreaterThanOrEqual(invite.expiresAt, start.addingTimeInterval(86_400))
+    XCTAssertLessThanOrEqual(invite.expiresAt, Date().addingTimeInterval(86_400))
+    model.discardExpiredOpenInvite(at: invite.expiresAt.addingTimeInterval(-1))
+    XCTAssertNotNil(model.openInvite)
+    model.discardExpiredOpenInvite(at: invite.expiresAt)
+    XCTAssertNil(model.openInvite)
+    XCTAssertEqual(trace.paths.count, 1, "Expiry is local, not a cancel request")
+  }
+
+  func testOpenInviteMissingSideLinksAndExplicitServerCancellation() async throws {
+    let trace = FriendsHTTPTrace()
+    let model = fixtureModel(trace: trace, handler: { request in
+      if request.url?.path == "/api/challenge/open" {
+        return (200, #"{"id":"aBc12345","url":"https://lichess.org/aBc12345"}"#)
+      }
+      XCTAssertEqual(request.httpMethod, "POST")
+      return (200, "{}")
+    }, authorize: { _ in throw CancellationError() })
+    await model.prepareOpenInvite(preset: SeekPreset.defaults[0])
+    let challenge = try XCTUnwrap(model.openInvite?.challenge)
+    XCTAssertEqual(challenge.urlWhite, challenge.url)
+    XCTAssertEqual(challenge.urlBlack, challenge.url)
+    await model.cancelOpenInvite()
+    await model.cancelOpenInvite()
+    XCTAssertNil(model.openInvite)
+    XCTAssertNil(model.openInviteError)
+    XCTAssertEqual(trace.paths, ["/api/challenge/open", "/api/challenge/aBc12345/cancel"])
+  }
+
+  func testFailedCancellationKeepsInviteUntilMatchingGameStarts() async {
+    let model = fixtureModel(handler: { request in
+      if request.url?.path == "/api/challenge/open" {
+        return (200, #"{"id":"aBc12345","url":"https://lichess.org/aBc12345"}"#)
+      }
+      return (503, "")
+    }, authorize: { _ in throw CancellationError() })
+    await model.prepareOpenInvite(preset: SeekPreset.defaults[0])
+    await model.cancelOpenInvite()
+    XCTAssertNotNil(model.openInviteError)
+    model.finishOpenInviteIfMatching(gameID: "other123")
+    XCTAssertEqual(model.openInvite?.challenge.id, "aBc12345")
+    model.finishOpenInviteIfMatching(gameID: "aBc12345")
+    XCTAssertNil(model.openInvite)
+    XCTAssertNil(model.openInviteError)
+  }
+
   private func fixtureModel(
     trace: FriendsHTTPTrace = FriendsHTTPTrace(),
     handler: @escaping @Sendable (URLRequest) -> (Int, String),

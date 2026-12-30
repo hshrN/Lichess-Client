@@ -4,6 +4,7 @@ struct ContentView: View {
   @AppStorage("appearanceMode") private var appearanceModeRaw = AppearanceMode.system.rawValue
   @State private var model = LichessClientModel()
   @State private var showingSettings = false
+  @State private var showingOpenInvite = false
 
   var body: some View {
     NavigationStack {
@@ -15,6 +16,12 @@ struct ContentView: View {
             VStack(spacing: 18) {
               RapidHomeView(model: model) {
                 showingSettings = true
+              }
+              if model.isConfigured {
+                Button(model.openInvite == nil ? "Create an invite link" : "Manage invite link") {
+                  showingOpenInvite = true
+                }
+                .buttonStyle(.bordered)
               }
             }
             .frame(maxWidth: .infinity)
@@ -47,6 +54,9 @@ struct ContentView: View {
           .accessibilityLabel("Settings")
         }
       }
+      .sheet(isPresented: $showingOpenInvite) {
+        OpenChallengeInviteView(model: model)
+      }
       .sheet(isPresented: $showingSettings) {
         NavigationStack {
           ScrollView {
@@ -67,6 +77,7 @@ struct ContentView: View {
       .onChange(of: model.isInGame) {
         if model.isInGame {
           showingSettings = false
+          showingOpenInvite = false
         }
       }
       .preferredColorScheme(preferredColorScheme)
