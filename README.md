@@ -63,7 +63,7 @@ Signed in, the app opens the handoff's Rapid Home: account row, Friends strip, o
 
 "See all" opens the friends list, and tapping a friend on Home opens challenge setup (see below).
 
-Not available yet, and therefore not shown: your own rating, friends' playing or last-seen status, rating change and time on the last game, rematch, Classical, Correspondence and Computer modes, and declining with a reason. Incoming challenges are labelled "New challenge" because the stored challenge holds the recipient's name, not the challenger's.
+Not available yet, and therefore not shown: your own rating, friends' playing or last-seen status, rating change and time on the last game, rematch, Classical, Correspondence and Computer modes, and declining with a reason.
 
 `Tests/RapidHomeFixtureTests.swift` mounts the real `ContentView` with local sample data for screenshots; it never signs in or reaches the network.
 
@@ -73,7 +73,7 @@ The friends list filters your follow list (online first), with empty, loading, f
 
 Not available, and therefore not shown: finding players who aren't followed (no search request exists), playing or last-seen status, Watch, Classical ratings, game dates, the reason a challenge was declined, and a "your link was opened" banner (the game simply starts).
 
-**Known bug:** for incoming challenges the model stores the recipient's name as the opponent. `Tests/ChallengerNameRegressionTests.swift` reproduces it and is marked as an expected failure until the model is fixed.
+**Challenge direction:** a challenge event is treated as incoming only when the event's `direction` says so, or, when Lichess omits it, when the recipient is the signed-in account (names compare case-insensitively). Accept and decline are offered for incoming challenges alone, and the stored opponent and rating are always the other player's. Events that do not settle the side, or that name no opponent (such as your own open link), are not listed. `Tests/ChallengerNameRegressionTests.swift` covers these cases with locally answered streams.
 
 Not yet redesigned: the game screen (W6), Watch (W7) and settings (W8).
 

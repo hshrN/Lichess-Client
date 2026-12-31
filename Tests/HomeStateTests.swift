@@ -30,20 +30,18 @@ final class HomeStateTests: XCTestCase {
   }
 
   func testOwnTrackedChallengeAndInviteAreNotShownAsIncoming() {
-    func challenge(_ id: String, _ status: ChallengeStatus = .pending) -> LichessChallenge {
-      LichessChallenge(id: id, opponent: "x", rating: 1500, control: "10+5", rated: false, status: status)
+    func challenge(
+      _ id: String, _ status: ChallengeStatus = .pending, _ direction: ChallengeDirection = .incoming
+    ) -> LichessChallenge {
+      LichessChallenge(id: id, direction: direction, opponent: "x", rating: 1500, control: "10+5", rated: false, status: status)
     }
     let shown = HomeState.incomingChallenges(
-      [challenge("mine"), challenge("invite"), challenge("old", .declined), challenge("theirs")],
+      [
+        challenge("mine"), challenge("invite"), challenge("old", .declined),
+        challenge("sentElsewhere", .pending, .outgoing), challenge("theirs"),
+      ],
       outgoingID: "mine", inviteID: "invite")
     XCTAssertEqual(shown.map(\.id), ["theirs"])
-  }
-
-  func testOwnUsernameIsNeverPresentedAsTheChallenger() {
-    var challenge = LichessChallenge.samples[0]
-    XCTAssertEqual(HomeState.challengerName(challenge, username: "me"), "bobby")
-    challenge.opponent = "Me"
-    XCTAssertNil(HomeState.challengerName(challenge, username: "me"))
   }
 
   func testProblemShowsUntilALaterActionReplacesIt() {

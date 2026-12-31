@@ -21,17 +21,13 @@ enum HomeState {
     "\(seconds / 60):" + String(format: "%02d", seconds % 60)
   }
 
-  /// Pending challenges someone else is waiting on: not our own tracked challenge or invite link.
+  /// Pending challenges someone else is waiting on: sent to us, not our tracked challenge or invite.
   static func incomingChallenges(
     _ challenges: [LichessChallenge], outgoingID: String?, inviteID: String?
   ) -> [LichessChallenge] {
-    challenges.filter { $0.status == .pending && $0.id != outgoingID && $0.id != inviteID }
-  }
-
-  /// The model stores the challenge's recipient as `opponent`, so an incoming challenge can
-  /// carry our own name. Never present that name as the challenger's.
-  static func challengerName(_ challenge: LichessChallenge, username: String) -> String? {
-    challenge.opponent.caseInsensitiveCompare(username) == .orderedSame ? nil : challenge.opponent
+    challenges.filter {
+      $0.direction == .incoming && $0.status == .pending && $0.id != outgoingID && $0.id != inviteID
+    }
   }
 
   /// The newest seek or challenge problem, until a later action replaces it.

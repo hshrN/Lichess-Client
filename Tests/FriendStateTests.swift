@@ -35,7 +35,7 @@ final class FriendStateTests: XCTestCase {
 
   func testSheetPhaseFollowsTheModelsChallengeList() {
     func challenge(_ status: ChallengeStatus) -> [LichessChallenge] {
-      [LichessChallenge(id: "c1", opponent: "mary", rating: 1600, control: "Rapid 10+5", rated: false, status: status)]
+      [LichessChallenge(id: "c1", direction: .outgoing, opponent: "mary", rating: 1600, control: "Rapid 10+5", rated: false, status: status)]
     }
     func phase(_ pending: String?, _ sent: String?, _ list: [LichessChallenge]) -> FriendChallengePhase {
       .current(player: "mary", sentID: sent, pendingOpponent: pending, challenges: list)

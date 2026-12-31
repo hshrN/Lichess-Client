@@ -14,7 +14,7 @@ struct ChallengesView: View {
             VStack(alignment: .leading, spacing: 3) {
               Text(challenge.opponent)
                 .font(.headline)
-              Text("\(challenge.rating) • \(challenge.control) • \(challenge.rated ? "Rated" : "Casual")")
+              Text("\(challenge.rating.map { "\($0) • " } ?? "")\(challenge.control) • \(challenge.rated ? "Rated" : "Casual")")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             }
@@ -26,7 +26,7 @@ struct ChallengesView: View {
               .foregroundStyle(.tint)
           }
 
-          if challenge.status == .pending {
+          if challenge.direction == .incoming && challenge.status == .pending {
             HStack {
               Button("Decline", systemImage: "xmark") {
                 model.decline(challenge)

@@ -27,9 +27,8 @@ final class RapidHomeFixtureTests: XCTestCase {
       let fixture = makeFixture()
       let window = try mount(ContentView(model: fixture.model), style: scheme)
       try await Task.sleep(for: .seconds(2))
-      // The event stream stores the recipient's name for an incoming challenge.
       fixture.model.challenges = [LichessChallenge(
-        id: "fixture1", opponent: "maple_knight", rating: 1650, control: "15+10", rated: false, status: .pending)]
+        id: "fixture1", direction: .incoming, opponent: "kestrel", rating: 1650, control: "15+10", rated: false, status: .pending)]
       try await Task.sleep(for: .seconds(1))
       try snapshot(window, name: "E3-banner-\(scheme.label)")
       try await Task.sleep(for: .seconds(6))

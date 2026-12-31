@@ -74,7 +74,7 @@ struct RapidHomeView: View {
     .onChange(of: incoming.first?.id) {
       guard let challenge = incoming.first else { return bannerID = nil }
       bannerID = challenge.id
-      AccessibilityNotification.Announcement(challengeTitle(challenge)).post()
+      AccessibilityNotification.Announcement("\(challenge.opponent) wants to play").post()
     }
     .task(id: bannerID) {
       guard bannerID != nil else { return }
@@ -147,10 +147,9 @@ struct RapidHomeView: View {
   /// Priority: someone waiting on you, then your own challenge, then the last game.
   @ViewBuilder private var slot: some View {
     if let challenge = incoming.first {
-      let name = HomeState.challengerName(challenge, username: model.accountUsername)
       let more = incoming.count > 1 ? " · \(incoming.count - 1) more waiting" : ""
-      HomeSlotCard(title: challengeTitle(challenge), detail: challengeDetail(challenge) + more, isTinted: true) {
-        HomeAvatar(name: name ?? "?")
+      HomeSlotCard(title: "\(challenge.opponent) wants to play", detail: challengeDetail(challenge) + more, isTinted: true) {
+        HomeAvatar(name: challenge.opponent)
       } trailing: {
         Button("Decline", systemImage: "xmark") { model.decline(challenge) }
           .labelStyle(.iconOnly)
@@ -191,11 +190,6 @@ struct RapidHomeView: View {
           .accessibilityHidden(true)
       } trailing: {}
     }
-  }
-
-  private func challengeTitle(_ challenge: LichessChallenge) -> String {
-    HomeState.challengerName(challenge, username: model.accountUsername).map { "\($0) wants to play" }
-      ?? "New challenge"
   }
 
   private func challengeDetail(_ challenge: LichessChallenge) -> String {
@@ -265,10 +259,9 @@ struct RapidHomeView: View {
     ZStack(alignment: .top) {
       if let challenge = incoming.first(where: { $0.id == bannerID }) {
         HomeChallengeBanner(
-          title: HomeState.challengerName(challenge, username: model.accountUsername).map { "\($0) challenges you" }
-            ?? "New challenge",
+          title: "\(challenge.opponent) challenges you",
           detail: challengeDetail(challenge),
-          initial: HomeState.challengerName(challenge, username: model.accountUsername) ?? "?",
+          initial: challenge.opponent,
           isBusy: model.isSubmittingChallengeAction,
           decline: {
             bannerID = nil

@@ -631,6 +631,7 @@ final class LichessClientModel {
   }
 
   func accept(_ challenge: LichessChallenge) {
+    guard challenge.direction == .incoming else { return }
     submitChallengeDecision(
       challenge,
       title: "Challenge accepted",
@@ -641,6 +642,7 @@ final class LichessClientModel {
   }
 
   func decline(_ challenge: LichessChallenge) {
+    guard challenge.direction == .incoming else { return }
     submitChallengeDecision(
       challenge,
       title: "Challenge declined",
@@ -1005,20 +1007,26 @@ final class LichessClientModel {
       )
     case "challenge":
       guard let event = try? JSONDecoder().decode(ChallengeEvent.self, from: data) else { return }
+      // Without a settled side and a named opponent there is nothing truthful to list.
+      guard let side = event.challenge.side(for: accountUsername),
+            let opponent = event.challenge.opponent(on: side) else { return }
       let newChallenge = LichessChallenge(
         id: event.challenge.id,
-        opponent: event.challenge.destUser?.name ?? event.challenge.challenger.name,
-        rating: event.challenge.challenger.rating ?? 1500,
+        direction: side,
+        opponent: opponent.name,
+        rating: opponent.rating,
         control: event.challenge.timeControl?.show ?? "Challenge",
         rated: event.challenge.rated,
         status: .pending
       )
       challenges.removeAll { $0.id == newChallenge.id }
       challenges.insert(newChallenge, at: 0)
-      events.insert(
-        LichessEvent(title: "Challenge received", detail: newChallenge.opponent, systemImage: "tray"),
-        at: 0
-      )
+      if side == .incoming {
+        events.insert(
+          LichessEvent(title: "Challenge received", detail: newChallenge.opponent, systemImage: "tray"),
+          at: 0
+        )
+      }
     case "challengeDeclined":
       guard let event = try? JSONDecoder().decode(ChallengeEvent.self, from: data) else { return }
       updateChallengeStatus(id: event.challenge.id, status: .declined)
@@ -1026,7 +1034,7 @@ final class LichessClientModel {
         clearPendingDirectChallenge()
       }
       events.insert(
-        LichessEvent(title: "Challenge declined", detail: event.challenge.destUser?.name ?? event.challenge.challenger.name, systemImage: "xmark.circle"),
+        LichessEvent(title: "Challenge declined", detail: counterpartName(of: event.challenge), systemImage: "xmark.circle"),
         at: 0
       )
     case "challengeCanceled":
@@ -1036,7 +1044,7 @@ final class LichessClientModel {
         clearPendingDirectChallenge()
       }
       events.insert(
-        LichessEvent(title: "Challenge canceled", detail: event.challenge.destUser?.name ?? event.challenge.challenger.name, systemImage: "xmark.circle"),
+        LichessEvent(title: "Challenge canceled", detail: counterpartName(of: event.challenge), systemImage: "xmark.circle"),
         at: 0
       )
     case "gameFinish":
@@ -1082,6 +1090,7 @@ final class LichessClientModel {
       challenges.insert(
         LichessChallenge(
           id: challengeID,
+          direction: .outgoing,
           opponent: username,
           rating: rating,
           control: preset.title,
@@ -1166,9 +1175,19 @@ final class LichessClientModel {
   }
 
   private func isPendingDirectChallenge(_ challenge: IncomingChallenge) -> Bool {
-    pendingDirectChallengeID == challenge.id
-      || pendingDirectChallengeOpponent == challenge.destUser?.name
-      || pendingDirectChallengeOpponent == challenge.challenger.name
+    if let pendingDirectChallengeID { return pendingDirectChallengeID == challenge.id }
+    // Still waiting for the ID: only our own challenge to that player can match.
+    guard let pendingDirectChallengeOpponent, challenge.side(for: accountUsername) == .outgoing else {
+      return false
+    }
+    return challenge.destUser?.name.caseInsensitiveCompare(pendingDirectChallengeOpponent) == .orderedSame
+  }
+
+  /// The other player for the activity list, or the challenge ID when the event does not say.
+  private func counterpartName(of challenge: IncomingChallenge) -> String {
+    challenge.side(for: accountUsername).flatMap { challenge.opponent(on: $0)?.name }
+      ?? challenges.first { $0.id == challenge.id }?.opponent
+      ?? challenge.id
   }
 
   private func handleSeekFailure(message: String) {

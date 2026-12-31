@@ -209,18 +209,54 @@ struct LichessGame {
   }
 }
 
+enum ChallengeDirection {
+  case incoming, outgoing
+}
+
+extension IncomingChallenge {
+  /// Which side of the challenge `username` is on. `nil` when the event does not settle it.
+  func side(for username: String) -> ChallengeDirection? {
+    func isAccount(_ user: ChallengeUser?) -> Bool {
+      !username.isEmpty && user?.name.caseInsensitiveCompare(username) == .orderedSame
+    }
+    let sentByAccount = isAccount(challenger)
+    let sentToAccount = isAccount(destUser)
+    if sentByAccount && sentToAccount { return nil }
+    switch direction {
+    case "in":
+      let sentElsewhere = !username.isEmpty && destUser != nil && !sentToAccount
+      return sentByAccount || sentElsewhere ? nil : .incoming
+    case "out":
+      let sentBySomeoneElse = !username.isEmpty && !sentByAccount
+      return sentToAccount || sentBySomeoneElse ? nil : .outgoing
+    case nil:
+      if sentToAccount { return .incoming }
+      return sentByAccount ? .outgoing : nil
+    default:
+      return nil
+    }
+  }
+
+  /// The other player, seen from `side`. An open link has nobody on the other side yet.
+  func opponent(on side: ChallengeDirection) -> ChallengeUser? {
+    side == .incoming ? challenger : destUser
+  }
+}
+
 struct LichessChallenge: Identifiable {
   var id: String
+  var direction: ChallengeDirection
+  /// The other player, never the signed-in account.
   var opponent: String
-  var rating: Int
+  var rating: Int?
   var control: String
   var rated: Bool
   var status: ChallengeStatus
 
   static var samples: [LichessChallenge] {
     [
-      LichessChallenge(id: "c1", opponent: "bobby", rating: 1751, control: "15+10 Rapid", rated: false, status: .pending),
-      LichessChallenge(id: "c2", opponent: "aaron", rating: 797, control: "3 days", rated: true, status: .pending)
+      LichessChallenge(id: "c1", direction: .incoming, opponent: "bobby", rating: 1751, control: "15+10 Rapid", rated: false, status: .pending),
+      LichessChallenge(id: "c2", direction: .incoming, opponent: "aaron", rating: 797, control: "3 days", rated: true, status: .pending)
     ]
   }
 }

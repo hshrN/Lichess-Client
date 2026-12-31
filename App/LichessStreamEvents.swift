@@ -94,6 +94,8 @@ struct IncomingChallenge: Decodable {
   var challenger: ChallengeUser
   var destUser: ChallengeUser?
   var timeControl: ChallengeTimeControl?
+  /// `in` or `out`. Lichess does not always send it.
+  var direction: String?
 }
 
 struct ChallengeUser: Decodable {
