@@ -39,8 +39,9 @@ def check(src):
             "if openInviteOperation == operation { clearOpenInvite() }")
     require(between(model, "func finishOpenInviteIfMatching(", "private func clearOpenInvite("),
             "guard openInvite?.challenge.id == gameID else { return }", "clearOpenInvite()")
-    require(started, "finishOpenInviteIfMatching(gameID: event.game.gameId)",
-            "isInGame = true", "startGameStream(gameID: event.game.gameId)")
+    require(started, "finishOpenInviteIfMatching(gameID: event.game.gameId)", "openGame(event.game)")
+    require(between(model, "private func openGame(", "private func handleEventStreamLine("),
+            "isInGame = true", "startGameStream(gameID: game.gameId)")
     require(home, "showingOpenInvite = true", ".sheet(isPresented: $showingOpenInvite)",
             "OpenChallengeInviteView(model: model)", ".onChange(of: model.isInGame)",
             "showingOpenInvite = false", "LiveBoardView(model: model)")

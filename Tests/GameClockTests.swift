@@ -190,9 +190,12 @@ final class GameClockTests: XCTestCase {
     try await play(ClockLines.full())
     ClockStreamStub.setOpening([], path: "/api/board/game/stream/g2")
     ClockStreamStub.push(ClockLines.start(id: "g2"), path: ClockLines.events)
-    try await wait { self.model.activeGame.id == "g2" }
+    try await wait { self.model.otherGame?.gameId == "g2" }
+    XCTAssertEqual(model.activeGame.id, "g1", "A live board is not taken over")
+    model.openOtherGame()
     XCTAssertNil(model.clockReading(for: .white), "Nothing carries into the next game")
 
+    try await wait { ClockStreamStub.openCount("/api/board/game/stream/g2") == 1 }
     ClockStreamStub.push(ClockLines.full(white: 300_000, id: "g2"), path: "/api/board/game/stream/g2")
     try await wait { self.model.clockReading(for: .white)?.seconds == 300 }
     model.returnHome()

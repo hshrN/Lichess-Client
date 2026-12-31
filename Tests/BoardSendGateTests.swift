@@ -6,9 +6,12 @@ import XCTest
 /// every command and disruption, and compared with `Allowed` in `formal/BoardClient.dfy`.
 @MainActor
 final class BoardSendGateTests: XCTestCase {
-  private enum Command: CaseIterable { case move, resign, offerDraw, acceptDraw, declineDraw, chat }
+  private enum Command: CaseIterable {
+    case move, resign, abort, offerDraw, acceptDraw, declineDraw, requestTakeback, acceptTakeback, declineTakeback
+    case claimVictory, claimDraw, berserk, chat
+  }
   private enum Disruption: CaseIterable {
-    case none, signOut, leave, reopenSameGame, newGame, newPosition, finished, offerWithdrawn, streamDrop
+    case none, signOut, leave, reopenSameGame, newGame, newPosition, finished, offerWithdrawn, streamDrop, opponentReturned
   }
 
   /// The table form of `Allowed(state, command)` in the Dafny specification.
@@ -18,8 +21,12 @@ final class BoardSendGateTests: XCTestCase {
     switch command {
     case .chat: return true
     case .resign: return disruption != .finished
-    case .move, .offerDraw: return disruption == .none || disruption == .offerWithdrawn
-    case .acceptDraw, .declineDraw: return disruption == .none
+    case .move, .abort, .offerDraw, .requestTakeback, .berserk:
+      return [.none, .offerWithdrawn, .opponentReturned].contains(disruption)
+    // Answering needs the offer still there; claiming needs the opponent still gone.
+    case .acceptDraw, .declineDraw, .acceptTakeback, .declineTakeback:
+      return disruption == .none || disruption == .opponentReturned
+    case .claimVictory, .claimDraw: return disruption == .none || disruption == .offerWithdrawn
     }
   }
 
@@ -41,19 +48,19 @@ final class BoardSendGateTests: XCTestCase {
         stop()
       }
     }
-    XCTAssertEqual(cases, 54)
+    XCTAssertEqual(cases, 130)
   }
 
-  func testTheGateIsAskedAgainBeforeTheRetryAfterA429() async throws {
+  func testTheGateIsAskedAgainBeforeAReadIsRetried() async throws {
     ClockStreamStub.reset()
     let waits = Waits()
     let client = LichessAPIClient(sleeper: { await waits.add($0) })
-    let request = LichessBoardAPI(accessToken: ClockStreamStub.token).resignRequest(gameId: "g1")
-    let path = "/api/board/game/g1/resign"
-    let wanted = Flag()
-    let result = Task { try await client.data(for: request) { await wanted.value } }
+    let request = LichessBoardAPI(accessToken: ClockStreamStub.token).accountPlayingRequest()
+    let path = "/api/account/playing"
+    var wanted = true
+    let result = Task { try await client.data(for: request) { wanted } }
     try await wait { ClockStreamStub.openCount(path) == 1 }
-    await wanted.set(false)
+    wanted = false
     ClockStreamStub.answer(path: path, status: 429)
     do {
       _ = try await result.value
@@ -69,8 +76,8 @@ final class BoardSendGateTests: XCTestCase {
     let waits = Waits()
     let client = LichessAPIClient(sleeper: { await waits.add($0) })
     let api = LichessBoardAPI(accessToken: ClockStreamStub.token)
-    let first = Task { try await client.data(for: api.resignRequest(gameId: "g1")) }
-    let resign = "/api/board/game/g1/resign"
+    let first = Task { try await client.data(for: api.accountPlayingRequest()) }
+    let resign = "/api/account/playing"
     for attempt in 1...2 {
       try await wait { ClockStreamStub.openCount(resign) == attempt }
       ClockStreamStub.answer(path: resign, status: 429)
@@ -90,8 +97,8 @@ final class BoardSendGateTests: XCTestCase {
     ClockStreamStub.reset()
     let client = LichessAPIClient(sleeper: { _ in try? await Task.sleep(for: .milliseconds(800)) })
     let api = LichessBoardAPI(accessToken: ClockStreamStub.token)
-    let resign = "/api/board/game/g1/resign", abort = "/api/board/game/g1/abort"
-    let first = Task { try await client.data(for: api.resignRequest(gameId: "g1")) }
+    let resign = "/api/account/playing", abort = "/api/board/game/g1/abort"
+    let first = Task { try await client.data(for: api.accountPlayingRequest()) }
     try await wait { ClockStreamStub.openCount(resign) == 1 }
     ClockStreamStub.answer(path: resign, status: 429)
     try await Task.sleep(for: .milliseconds(100))
@@ -173,6 +180,25 @@ final class BoardSendGateTests: XCTestCase {
       push(state("e2e4 e7e5", #","bdraw":true"#))
       try await wait { self.model.incomingOffers == [.draw] }
       model.answerOffer(.draw, accept: command == .acceptDraw)
+    case .abort:
+      path = "abort"
+      model.abort()
+    case .requestTakeback:
+      path = "takeback/yes"
+      model.requestTakeback()
+    case .acceptTakeback, .declineTakeback:
+      path = command == .acceptTakeback ? "takeback/yes" : "takeback/no"
+      push(state("e2e4 e7e5", #","btakeback":true"#))
+      try await wait { self.model.incomingOffers == [.takeback] }
+      model.answerOffer(.takeback, accept: command == .acceptTakeback)
+    case .claimVictory, .claimDraw:
+      path = command == .claimVictory ? "claim-victory" : "claim-draw"
+      push(#"{"type":"opponentGone","gone":true,"claimWinInSeconds":0,"claimDrawInSeconds":0}"#)
+      try await wait { self.model.canClaimVictory && self.model.canClaimDraw }
+      command == .claimVictory ? model.claimVictory() : model.claimDraw()
+    case .berserk:
+      path = "berserk"
+      model.berserk()
     case .chat:
       path = "chat"
       model.isSendingChat = false
@@ -204,6 +230,7 @@ final class BoardSendGateTests: XCTestCase {
       push(ClockLines.state("e2e4 e7e5", status: "resign"))
       try await wait { self.model.activeGame.status == "resign" }
     case .offerWithdrawn: push(state("e2e4 e7e5", ""))
+    case .opponentReturned: push(#"{"type":"opponentGone","gone":false}"#)
     case .streamDrop:
       ClockStreamStub.drop(path: ClockLines.game)
       try await wait { GameState.isReconnecting(self.model.events) }
@@ -244,9 +271,4 @@ final class BoardSendGateTests: XCTestCase {
 private actor Waits {
   var all: [TimeInterval] = []
   func add(_ value: TimeInterval) { all.append(value) }
-}
-
-private actor Flag {
-  var value = true
-  func set(_ newValue: Bool) { value = newValue }
 }

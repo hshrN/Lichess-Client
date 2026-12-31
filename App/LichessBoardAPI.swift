@@ -1,5 +1,13 @@
 import Foundation
 
+/// Lichess asks every request to name its application. Nothing about the player is included.
+enum LichessUserAgent {
+  static let value: String = {
+    let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+    return "LichessBoard/\(version ?? "1.0") (iOS)"
+  }()
+}
+
 struct LichessBoardAPI {
   var baseURL = URL(string: "https://lichess.org")!
   var accessToken: String
@@ -220,6 +228,7 @@ struct LichessBoardAPI {
 
   private func applyAuth(to request: inout URLRequest) {
     request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+    request.setValue(LichessUserAgent.value, forHTTPHeaderField: "User-Agent")
   }
 
   private func seekItems(preset: SeekPreset) -> [URLQueryItem] {

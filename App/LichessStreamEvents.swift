@@ -118,8 +118,18 @@ struct ChallengeTimeControl: Decodable {
   var show: String
 }
 
+/// `challengeCreate` documents the challenge itself as the body (`ChallengeJson`). The older
+/// wrapped form is still accepted.
 struct ChallengeCreateResponse: Decodable {
   var challenge: CreatedChallenge
+
+  private enum CodingKeys: String, CodingKey { case challenge }
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    challenge = try container.decodeIfPresent(CreatedChallenge.self, forKey: .challenge)
+      ?? CreatedChallenge(from: decoder)
+  }
 }
 
 struct CreatedChallenge: Decodable {

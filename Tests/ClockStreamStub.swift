@@ -8,6 +8,7 @@ final class ClockStreamStub: URLProtocol, @unchecked Sendable {
   nonisolated(unsafe) private static var opening: [String: [String]] = [:]
   nonisolated(unsafe) private static var open: [String: ClockStreamStub] = [:]
   nonisolated(unsafe) private static var opened: [String: Int] = [:]
+  nonisolated(unsafe) private static var agents: [String: [String]] = [:]
 
   /// What each stream sends as soon as it is opened, by request path.
   static func reset(_ lines: [String: [String]] = [:]) {
@@ -15,10 +16,13 @@ final class ClockStreamStub: URLProtocol, @unchecked Sendable {
       opening = lines
       open = [:]
       opened = [:]
+      agents = [:]
     }
   }
 
   static func setOpening(_ lines: [String], path: String) { lock.withLock { opening[path] = lines } }
+  /// The `User-Agent` of every request seen, by path.
+  static var userAgents: [String: [String]] { lock.withLock { agents } }
   static func openCount(_ path: String) -> Int { lock.withLock { opened[path] ?? 0 } }
   private static func current(_ path: String) -> ClockStreamStub? { lock.withLock { open[path] } }
 
@@ -33,10 +37,10 @@ final class ClockStreamStub: URLProtocol, @unchecked Sendable {
   }
 
   /// Answers the waiting request on this path.
-  static func answer(path: String, status: Int) {
+  static func answer(path: String, status: Int, body: String = "{}") {
     guard let request = current(path) else { return }
     request.respond(status)
-    request.client?.urlProtocol(request, didLoad: Data("{}".utf8))
+    request.client?.urlProtocol(request, didLoad: Data(body.utf8))
     request.client?.urlProtocolDidFinishLoading(request)
   }
 
@@ -58,6 +62,7 @@ final class ClockStreamStub: URLProtocol, @unchecked Sendable {
     let lines = Self.lock.withLock {
       Self.open[path] = self
       Self.opened[path, default: 0] += 1
+      Self.agents[path, default: []].append(request.value(forHTTPHeaderField: "User-Agent") ?? "")
       return Self.opening[path] ?? []
     }
     // Writes, including the token revoke, wait for the test to answer them.

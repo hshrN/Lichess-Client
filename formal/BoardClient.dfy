@@ -11,14 +11,14 @@ module BoardClient {
   // What a command remembers from the moment the player asked for it.
   datatype Write = Write(
     kind: Kind, session: nat, generation: nat, game: nat, position: seq<nat>,
-    mv: nat, moveId: nat, revision: nat, attempt: nat)
+    mv: nat, moveId: nat, revision: nat)
 
   // The live facts a transmission is judged against.
   datatype View = View(
     session: nat, generation: nat, inGame: bool, game: nat, over: bool,
     shown: seq<nat>, server: seq<nat>, revision: nat, pending: Option<nat>,
     drawOffered: bool, takebackOffered: bool, canClaimWin: bool, canClaimDraw: bool,
-    now: nat, coolUntil: nat)
+    now: nat, coolUntil: nat, finished: set<nat>, awaiting: bool)
 
   datatype Sent = Sent(write: Write, at: View)
 
@@ -30,13 +30,15 @@ module BoardClient {
     | Transmit
     | Reply(ok: bool)
     | Reply429
+    | ReplyLost
     | StreamLimited
     | Tick(seconds: nat)
     | ServerState(position: seq<nat>, over: bool, draw: bool, takeback: bool)
     | Claims(win: bool, draw: bool)
     | StreamDrop
     | Leave
-    | Enter(game: nat)
+    | Enter(game: nat)        // the player's own switch, or the first game
+    | Announce(game: nat)     // gameStart from the event stream
     | SignOut
 
   // ---------------------------------------------------------------- Requirements
@@ -87,7 +89,15 @@ module BoardClient {
   function Max(a: nat, b: nat): nat { if a >= b then a else b }
 
   function Init(): State {
-    State(View(0, 0, false, 0, false, [], [], 0, None, false, false, false, false, 0, 0), 0, [], None, [])
+    State(View(0, 0, false, 0, false, [], [], 0, None, false, false, false, false, 0, 0, {}, false), 0, [], None, [])
+  }
+
+  function Open(v: View, game: nat): View {
+    if game in v.finished then v
+    else
+      v.(generation := v.generation + 1, inGame := true, game := game, over := false,
+         shown := [], server := [], pending := None, awaiting := false,
+         drawOffered := false, takebackOffered := false, canClaimWin := false, canClaimDraw := false)
   }
 
   function Step(s: State, e: Event): State {
@@ -97,12 +107,12 @@ module BoardClient {
       if !v.inGame then s
       else if kind == Move then
         // playMove: started, my turn (nothing optimistic on the board) and nothing pending.
-        if v.pending.Some? || v.over || v.shown != v.server then s
+        if v.pending.Some? || v.over || v.awaiting || v.shown != v.server then s
         else
-          var w := Write(kind, v.session, v.generation, v.game, v.shown, mv, s.nextId, v.revision, 0);
+          var w := Write(kind, v.session, v.generation, v.game, v.shown, mv, s.nextId, v.revision);
           s.(v := v.(pending := Some(s.nextId)), nextId := s.nextId + 1, queue := s.queue + [w])
       else
-        var w := Write(kind, v.session, v.generation, v.game, v.shown, mv, s.nextId, v.revision, 0);
+        var w := Write(kind, v.session, v.generation, v.game, v.shown, mv, s.nextId, v.revision);
         s.(nextId := s.nextId + 1, queue := s.queue + [w])
     case Transmit =>
       // One finite request at a time, and nothing during a cooldown.
@@ -124,14 +134,23 @@ module BoardClient {
           s.(v := v.(pending := None, shown := shown), inflight := None)
         else s.(inflight := None)
     case Reply429 =>
+      // Every command is a write: dropped, never resent. The next request waits.
       if s.inflight.None? then s
       else
         var w := s.inflight.value;
         var cooled := v.(coolUntil := Max(v.coolUntil, v.now + 60));
-        if w.attempt == 0 then s.(v := cooled, inflight := None, queue := [w.(attempt := 1)] + s.queue)
-        else
-          var cleared := if w.kind == Move && v.pending == Some(w.moveId) then cooled.(pending := None) else cooled;
-          s.(v := cleared, inflight := None)
+        var cleared := if w.kind == Move && v.pending == Some(w.moveId) then cooled.(pending := None) else cooled;
+        s.(v := cleared, inflight := None)
+    case ReplyLost =>
+      // Outcome unknown: reopen the stream and wait for the server.
+      if s.inflight.None? then s
+      else
+        var w := s.inflight.value;
+        var cleared := if w.kind == Move && v.pending == Some(w.moveId) then v.(pending := None) else v;
+        if InThisGame(w, v) && !v.over then
+          s.(v := cleared.(awaiting := true, generation := v.generation + 1,
+                           drawOffered := false, takebackOffered := false), inflight := None)
+        else s.(v := cleared, inflight := None)
     case StreamLimited => s.(v := v.(coolUntil := Max(v.coolUntil, v.now + 60)))
     case Tick(seconds) => s.(v := v.(now := v.now + seconds))
     case ServerState(position, over, draw, takeback) =>
@@ -140,21 +159,22 @@ module BoardClient {
       else
         var revision := if position != v.shown then v.revision + 1 else v.revision;
         s.(v := v.(shown := position, server := position, revision := revision, over := over,
-                   drawOffered := draw, takebackOffered := takeback))
+                   drawOffered := draw, takebackOffered := takeback, awaiting := false,
+                   finished := if over then v.finished + {v.game} else v.finished))
     case Claims(win, draw) => s.(v := v.(canClaimWin := win, canClaimDraw := draw))
     case StreamDrop =>
       s.(v := v.(generation := v.generation + 1, drawOffered := false, takebackOffered := false))
     case Leave =>
       s.(v := v.(generation := v.generation + 1, inGame := false, pending := None,
                  drawOffered := false, takebackOffered := false, canClaimWin := false, canClaimDraw := false))
-    case Enter(game) =>
-      s.(v := v.(generation := v.generation + 1, inGame := true, game := game, over := false,
-                 shown := [], server := [], pending := None,
-                 drawOffered := false, takebackOffered := false, canClaimWin := false, canClaimDraw := false))
+    case Enter(game) => s.(v := Open(v, game))
+    case Announce(game) =>
+      // Another live game is only offered to the player.
+      if v.inGame && !v.over && game != v.game then s else s.(v := Open(v, game))
     case SignOut =>
       // cancelAll: queued work is dropped. What was already handed to the network stays sent.
       s.(v := v.(session := v.session + 1, generation := v.generation + 1, inGame := false, pending := None,
-                 drawOffered := false, takebackOffered := false),
+                 drawOffered := false, takebackOffered := false, finished := {}, awaiting := false),
          queue := [], inflight := None)
   }
 
@@ -175,6 +195,14 @@ module BoardClient {
     // The board is the server position, or at most one acknowledged move ahead of it.
     && (s.v.shown == s.v.server || (exists m :: s.v.shown == s.v.server + [m]))
     && (s.v.pending.Some? ==> s.v.shown == s.v.server)
+    // A game known to be over is never running on the board.
+    && (s.v.inGame && s.v.game in s.v.finished ==> s.v.over)
+    // Every command is transmitted at most once.
+    && (forall w :: Outstanding(s, w) ==> w.moveId < s.nextId)
+    && (forall i :: 0 <= i < |s.sent| ==> s.sent[i].write.moveId < s.nextId)
+    && (forall i, j :: 0 <= i < j < |s.sent| ==> s.sent[i].write.moveId != s.sent[j].write.moveId)
+    && (forall i, j :: 0 <= i < j < |s.queue| ==> s.queue[i].moveId != s.queue[j].moveId)
+    && (forall i, j :: 0 <= i < |s.sent| && 0 <= j < |s.queue| ==> s.sent[i].write.moveId != s.queue[j].moveId)
     // Everything ever transmitted was safe at the moment it left.
     && (forall r :: r in s.sent ==> SafeToSend(r.write, r.at))
   }
@@ -210,6 +238,11 @@ module BoardClient {
         if w.kind == Move && s.v.pending == Some(w.moveId) && ok && w.revision == s.v.revision {
           assert t.v.shown == t.v.server + [w.mv];
         }
+      }
+    case ReplyLost =>
+      if s.inflight.Some? {
+        var w := s.inflight.value;
+        assert Outstanding(s, w);
       }
     case Reply429 =>
       if s.inflight.Some? {
@@ -301,9 +334,42 @@ module BoardClient {
     assert Outstanding(s, s.inflight.value);
   }
 
+  lemma NeverTransmittedTwice(events: seq<Event>, i: nat, j: nat)
+    requires i < j < |Run(Init(), events).sent|
+    ensures Run(Init(), events).sent[i].write.moveId != Run(Init(), events).sent[j].write.moveId
+  {
+    InitHolds();
+    RunPreserves(Init(), events);
+  }
+
+  lemma ALimitedOrLostWriteIsNotRequeued(s: State)
+    ensures Step(s, Reply429).queue == s.queue && Step(s, ReplyLost).queue == s.queue
+    ensures Step(s, ReplyLost).v.shown == s.v.shown && Step(s, ReplyLost).v.over == s.v.over
+  {
+  }
+
+  lemma NoNewMoveWhileTheOutcomeIsUnknown(s: State, mv: nat)
+    requires s.v.awaiting
+    ensures Step(s, Submit(Move, mv)) == s
+  {
+  }
+
+  lemma ASecondGameNeverTakesALiveBoard(s: State, game: nat)
+    requires s.v.inGame && !s.v.over && game != s.v.game
+    ensures Step(s, Announce(game)) == s
+  {
+  }
+
+  lemma AFinishedGameIsNeverRunningAgain(events: seq<Event>)
+    ensures var t := Run(Init(), events); t.v.inGame && t.v.game in t.v.finished ==> t.v.over
+  {
+    InitHolds();
+    RunPreserves(Init(), events);
+  }
+
   // Within a board generation, a finished game stays finished.
   lemma FinishedStaysFinished(s: State, e: Event)
-    requires s.v.over && !e.Enter?
+    requires s.v.over && !e.Enter? && !e.Announce?
     ensures Step(s, e).v.over
   {
   }
@@ -336,14 +402,24 @@ module BoardClient {
     assert |Step(withdrawn, Transmit).sent| == 0;
   }
 
-  lemma ARetryWaitsThenGoes()
+  lemma ALimitedWriteIsDroppedAndTheNextWaits()
   {
     var s1 := Step(Step(Init(), Enter(1)), Submit(Resign, 0));
-    var s2 := Step(Step(s1, Transmit), Reply429);
-    assert s2.v.coolUntil == 60;
-    assert Step(s2, Transmit) == s2;
-    var s3 := Step(Step(s2, Tick(60)), Transmit);
-    assert |s3.sent| == 2;
+    var s2 := Step(Step(s1, Transmit), Submit(Abort, 0));
+    var s3 := Step(s2, Reply429);
+    assert s3.v.coolUntil == 60 && |s3.queue| == 1;
+    assert Step(s3, Transmit) == s3;
+    var s4 := Step(Step(s3, Tick(60)), Transmit);
+    assert |s4.sent| == 2 && s4.sent[1].write.kind == Abort;
+  }
+
+  lemma AFinishedGameAndALostReplyAreReachable()
+  {
+    var done := Step(Step(Init(), Enter(1)), ServerState([], true, false, false));
+    assert 1 in done.v.finished && done.v.over;
+    var sent := Step(Step(Step(Init(), Enter(1)), Submit(Move, 7)), Transmit);
+    assert sent.inflight.Some? && InThisGame(sent.inflight.value, sent.v);
+    assert Step(sent, ReplyLost).v.awaiting;
   }
 
   // ---------------------------------------------------------------- Clock estimate

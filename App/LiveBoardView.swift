@@ -103,6 +103,7 @@ struct LiveBoardView: View {
     if isReconnecting { return "Reconnecting" }
     if !model.hasLoadedGameState { return "Syncing board…" }
     if model.pendingPromotion != nil { return "Choose a piece" }
+    if model.isAwaitingState { return "Checking with Lichess…" }
     if model.isSubmittingMove { return "Sending move…" }
     return game.isMyTurn ? "Your move" : "\(game.opponent) to move"
   }
@@ -182,7 +183,7 @@ struct LiveBoardView: View {
     ChessBoardView(
       state: model.chessBoardState,
       isInteractionEnabled: model.hasLoadedGameState && game.isMyTurn && game.status == "started"
-        && !model.isSubmittingMove && !isReconnecting,
+        && !model.isSubmittingMove && !model.isAwaitingState && !isReconnecting,
       syncingMessage: model.hasLoadedGameState ? nil : "Syncing board…",
       isDimmed: !model.hasLoadedGameState || isReconnecting,
       promotion: model.pendingPromotionColor.flatMap { color in
@@ -204,6 +205,12 @@ struct LiveBoardView: View {
           kind: .warning, systemImage: "wifi.exclamationmark",
           message: "Reconnecting. Your clock keeps running on Lichess.")
       }
+      if model.isAwaitingState {
+        TactileNotice(
+          kind: .warning, systemImage: "questionmark.circle",
+          message: "Outcome unknown. Waiting for Lichess to say what happened.")
+      }
+      OtherGameNotice(model: model)
       if let message = model.opponentPresenceMessage, !isOver {
         presenceCard(message)
       }
@@ -330,6 +337,10 @@ struct LiveBoardView: View {
           .accessibilityLabel("Accept \(name)")
       }
       .disabled(model.isSubmittingGameAction)
+      Text("If it's withdrawn just as you accept, Lichess may count your reply as your own offer.")
+        .tactileText(TactileTheme.TypeScale.caption)
+        .foregroundStyle(TactileTheme.Colors.ink2(scheme))
+        .fixedSize(horizontal: false, vertical: true)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .padding(TactileTheme.Space.s4)
@@ -437,5 +448,22 @@ private struct GameClockTicker<Row: View>: View {
           redraws &+= 1
         }
       }
+  }
+}
+
+/// Offers the switch to another live game; nothing moves until the player taps.
+struct OtherGameNotice: View {
+  var model: LichessClientModel
+
+  var body: some View {
+    if let game = model.otherGame {
+      VStack(spacing: TactileTheme.Space.s2) {
+        TactileNotice(
+          kind: .warning, systemImage: "rectangle.on.rectangle",
+          message: "Another game has started against \(game.opponent.username ?? "your opponent"). Its clock is running.")
+        Button("Switch to that game") { model.openOtherGame() }
+          .buttonStyle(TactileKeyStyle())
+      }
+    }
   }
 }

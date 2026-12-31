@@ -17,7 +17,7 @@ extension LichessAPIError: LocalizedError {
       }
       return "Lichess request failed with status \(statusCode)."
     case .rateLimited:
-      return "Lichess rate limited the request twice. Please try again later."
+      return "Lichess rate limited the request. Please try again later."
     case .invalidResponse:
       return "Lichess returned an invalid response."
     case .superseded:
@@ -42,11 +42,42 @@ struct ReconnectBackoff {
   }
 }
 
+/// Every 429, from a finite request or a stream, is recorded here. Nothing finite is submitted
+/// until a full cooldown has been waited after the latest one.
+final class RateLimitLedger: @unchecked Sendable {
+  private let lock = NSLock()
+  private var noted = 0
+  private var served = 0
+
+  func note() { lock.withLock { noted += 1 } }
+  /// The latest limit still to be waited for, if any.
+  var due: Int? { lock.withLock { noted > served ? noted : nil } }
+  func markServed(_ limit: Int) { lock.withLock { served = max(served, limit) } }
+}
+
+/// Lets a task be cancelled before or after it has been handed to `URLSession`.
+private final class RequestHandle: @unchecked Sendable {
+  private let lock = NSLock()
+  private var task: URLSessionTask?
+  private var cancelled = false
+
+  var isCancelled: Bool { lock.withLock { cancelled } }
+  func attach(_ task: URLSessionTask) {
+    if lock.withLock({ self.task = task; return cancelled }) { task.cancel() }
+  }
+  func cancel() {
+    lock.withLock { cancelled = true; return task }?.cancel()
+  }
+}
+
+/// Asked on the main actor, in the same step that submits the request.
+typealias SendGate = @MainActor @Sendable () -> Bool
+
 actor LichessAPIClient {
   private struct QueuedRequest {
     let id: UUID
     let request: URLRequest
-    let stillWanted: (@Sendable () async -> Bool)?
+    let stillWanted: SendGate?
     let continuation: CheckedContinuation<Data, Error>
   }
 
@@ -61,22 +92,23 @@ actor LichessAPIClient {
   private let sleeper: (TimeInterval) async -> Void
   private var queue: [QueuedRequest] = []
   private var activeRequest: ActiveRequest?
-  /// Set after a 429 that has not yet been followed by its full wait.
-  private var owesCooldown = false
+  private let rateLimits = RateLimitLedger()
+  private let didSubmit: @MainActor @Sendable (URLRequest) -> Void
 
   init(
     session: URLSession = .shared,
     cooldown: TimeInterval = 60,
-    sleeper: @escaping (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
+    sleeper: @escaping (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) },
+    didSubmit: @escaping @MainActor @Sendable (URLRequest) -> Void = { _ in }
   ) {
+    self.didSubmit = didSubmit
     self.session = session
     self.cooldown = cooldown
     self.sleeper = sleeper
   }
 
-  /// `stillWanted` is asked just before every transmission, including the retry after a 429.
-  /// It cannot recall a request once it has been handed to the network.
-  func data(for request: URLRequest, stillWanted: (@Sendable () async -> Bool)? = nil) async throws -> Data {
+  /// `stillWanted` is asked for every submission. A request already resumed cannot be recalled.
+  func data(for request: URLRequest, stillWanted: SendGate? = nil) async throws -> Data {
     let id = UUID()
 
     return try await withTaskCancellationHandler {
@@ -103,8 +135,8 @@ actor LichessAPIClient {
   }
 
   /// A long-lived stream was rate limited; finite requests wait too.
-  func noteRateLimited() {
-    owesCooldown = true
+  nonisolated func noteRateLimited() {
+    rateLimits.note()
   }
 
   /// Fails everything queued and cancels the request in progress.
@@ -140,13 +172,10 @@ actor LichessAPIClient {
     guard activeRequest == nil, !queue.isEmpty else { return }
 
     let request = queue.removeFirst()
-    let waitFirst = owesCooldown
-    owesCooldown = false
-    let task = Task { [session, cooldown, sleeper] in
-      if waitFirst { await Self.wait(cooldown, sleeper: sleeper) }
-      return try await Self.perform(
+    let task = Task { [session, cooldown, sleeper, rateLimits, didSubmit] in
+      try await Self.perform(
         request: request.request, stillWanted: request.stillWanted, session: session, cooldown: cooldown,
-        sleeper: sleeper)
+        sleeper: sleeper, rateLimits: rateLimits, didSubmit: didSubmit)
     }
     activeRequest = ActiveRequest(id: request.id, continuation: request.continuation, task: task)
 
@@ -164,8 +193,6 @@ actor LichessAPIClient {
     guard let activeRequest, activeRequest.id == id else { return }
 
     self.activeRequest = nil
-    // The retry was limited as well: wait again before anything else goes out.
-    if case .failure(let error) = result, case LichessAPIError.rateLimited = error { owesCooldown = true }
     activeRequest.continuation.resume(with: result)
     startNextIfNeeded()
   }
@@ -179,24 +206,38 @@ actor LichessAPIClient {
 
   private nonisolated static func perform(
     request: URLRequest,
-    stillWanted: (@Sendable () async -> Bool)?,
+    stillWanted: SendGate?,
     session: URLSession,
     cooldown: TimeInterval,
-    sleeper: @escaping (TimeInterval) async -> Void
+    sleeper: @escaping (TimeInterval) async -> Void,
+    rateLimits: RateLimitLedger,
+    didSubmit: @escaping @MainActor @Sendable (URLRequest) -> Void
   ) async throws -> Data {
-    for attempt in 0...1 {
-      if let stillWanted, await !stillWanted() { throw LichessAPIError.superseded }
+    // Only a read is repeated. The documentation does not say a limited write was not applied.
+    var retriesLeft = (request.httpMethod ?? "GET") == "GET" ? 1 : 0
+    while true {
+      while let limit = rateLimits.due {
+        await wait(cooldown, sleeper: sleeper)
+        rateLimits.markServed(limit)
+      }
       try Task.checkCancellation()
-      let data: Data
-      let response: URLResponse
+
+      let handle = RequestHandle()
+      let reply: (Data, URLResponse)?
       do {
-        (data, response) = try await session.data(for: request)
-      } catch {
-        if Task.isCancelled {
-          throw CancellationError()
+        reply = try await withTaskCancellationHandler {
+          try await submit(
+            request, session: session, handle: handle, rateLimits: rateLimits, stillWanted: stillWanted,
+            didSubmit: didSubmit)
+        } onCancel: {
+          handle.cancel()
         }
+      } catch {
+        if Task.isCancelled { throw CancellationError() }
         throw error
       }
+      // A limit arrived between the wait and the submission: nothing was sent.
+      guard let (data, response) = reply else { continue }
       try Task.checkCancellation()
 
       guard let httpResponse = response as? HTTPURLResponse else {
@@ -204,12 +245,9 @@ actor LichessAPIClient {
       }
 
       if httpResponse.statusCode == 429 {
-        if attempt == 1 {
-          throw LichessAPIError.rateLimited
-        }
-
-        await wait(cooldown, sleeper: sleeper)
-        try Task.checkCancellation()
+        rateLimits.note()
+        guard retriesLeft > 0 else { throw LichessAPIError.rateLimited }
+        retriesLeft -= 1
         continue
       }
 
@@ -220,7 +258,31 @@ actor LichessAPIClient {
 
       return data
     }
+  }
 
-    throw LichessAPIError.invalidResponse
+  /// The handoff. The checks and `resume()` run without suspending on the main actor, where the
+  /// game state lives, so no state change can fall between them. Returns `nil`, sending nothing,
+  /// if a rate limit is still owed.
+  @MainActor
+  private static func submit(
+    _ request: URLRequest, session: URLSession, handle: RequestHandle, rateLimits: RateLimitLedger,
+    stillWanted: SendGate?, didSubmit: @MainActor (URLRequest) -> Void
+  ) async throws -> (Data, URLResponse)? {
+    try await withCheckedThrowingContinuation { continuation in
+      if handle.isCancelled { return continuation.resume(throwing: CancellationError()) }
+      if rateLimits.due != nil { return continuation.resume(returning: nil) }
+      if let stillWanted, !stillWanted() { return continuation.resume(throwing: LichessAPIError.superseded) }
+      // The completion handler runs exactly once for a resumed task, cancelled or not.
+      let task = session.dataTask(with: request) { data, response, error in
+        if let data, let response {
+          continuation.resume(returning: (data, response))
+        } else {
+          continuation.resume(throwing: error ?? LichessAPIError.invalidResponse)
+        }
+      }
+      handle.attach(task)
+      task.resume()
+      didSubmit(request)
+    }
   }
 }

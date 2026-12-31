@@ -35,6 +35,10 @@ struct ContentView: View {
           } challengeFriend: {
             challengedFriend = $0
           }
+          .safeAreaInset(edge: .bottom) {
+            OtherGameNotice(model: model)
+              .padding(.horizontal, TactileTheme.Space.pageMargin)
+          }
         }
       }
       .navigationTitle("Rapid")

@@ -13,6 +13,10 @@ mutants = {
   "replay-overtaken-move": ("if ok && w.revision == v.revision then", "if ok then"),
   "finished-game-revived": ("if !v.inGame || (v.over && !over) then s", "if !v.inGame then s"),
   "signout-keeps-queue": ("queue := [], inflight := None)", "inflight := None)"),
+  "limited-write-resent": ("s.(v := cleared, inflight := None)\n    case ReplyLost", "s.(v := cleared, inflight := None, queue := [w] + s.queue)\n    case ReplyLost"),
+  "finished-game-reopened": ("if game in v.finished then v\n", "if false then v\n"),
+  "second-game-takes-board": ("if v.inGame && !v.over && game != v.game then s else s.(v := Open(v, game))", "s.(v := Open(v, game))"),
+  "move-while-outcome-unknown": ("|| v.over || v.awaiting ||", "|| v.over ||"),
   "gate-never-sends": ("if Allowed(w, v) then\n", "if false then\n"),
 }
 bad = 0

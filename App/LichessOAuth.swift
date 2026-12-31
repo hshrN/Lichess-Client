@@ -67,10 +67,41 @@ enum LichessOAuth {
     return LichessOAuthSession(accessToken: token, username: username)
   }
 
-  static func revoke(token: String) async throws {
-    var request = URLRequest(url: host.appending(path: "/api/token"))
+  static func identifiedRequest(_ path: String) -> URLRequest {
+    var request = URLRequest(url: host.appending(path: path))
+    request.setValue(LichessUserAgent.value, forHTTPHeaderField: "User-Agent")
+    return request
+  }
+
+  static func revokeRequest(token: String) -> URLRequest {
+    var request = identifiedRequest("/api/token")
     request.httpMethod = "DELETE"
     request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+    return request
+  }
+
+  static func tokenRequest(code: String, verifier: String) -> URLRequest {
+    var request = identifiedRequest("/api/token")
+    request.httpMethod = "POST"
+    request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+    request.httpBody = formEncodedBody([
+      URLQueryItem(name: "grant_type", value: "authorization_code"),
+      URLQueryItem(name: "code", value: code),
+      URLQueryItem(name: "redirect_uri", value: redirectURI),
+      URLQueryItem(name: "client_id", value: clientID),
+      URLQueryItem(name: "code_verifier", value: verifier)
+    ])
+    return request
+  }
+
+  static func profileRequest(token: String) -> URLRequest {
+    var request = identifiedRequest("/api/account")
+    request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+    return request
+  }
+
+  static func revoke(token: String) async throws {
+    let request = revokeRequest(token: token)
     let (_, response) = try await URLSession.shared.data(for: request)
     guard let http = response as? HTTPURLResponse, 200..<300 ~= http.statusCode else {
       throw LichessOAuthError.tokenExchangeFailed
@@ -96,18 +127,7 @@ enum LichessOAuth {
   }
 
   private static func exchangeCode(code: String, verifier: String) async throws -> String {
-    var request = URLRequest(url: host.appending(path: "/api/token"))
-    request.httpMethod = "POST"
-    request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-
-    request.httpBody = formEncodedBody([
-      URLQueryItem(name: "grant_type", value: "authorization_code"),
-      URLQueryItem(name: "code", value: code),
-      URLQueryItem(name: "redirect_uri", value: redirectURI),
-      URLQueryItem(name: "client_id", value: clientID),
-      URLQueryItem(name: "code_verifier", value: verifier)
-    ])
-
+    let request = tokenRequest(code: code, verifier: verifier)
     let (data, response) = try await URLSession.shared.data(for: request)
     guard let http = response as? HTTPURLResponse, 200..<300 ~= http.statusCode else {
       throw LichessOAuthError.tokenExchangeFailed
@@ -118,9 +138,7 @@ enum LichessOAuth {
   }
 
   private static func fetchUsername(token: String) async throws -> String {
-    var request = URLRequest(url: host.appending(path: "/api/account"))
-    request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-
+    let request = profileRequest(token: token)
     let (data, response) = try await URLSession.shared.data(for: request)
     guard let http = response as? HTTPURLResponse, 200..<300 ~= http.statusCode else {
       throw LichessOAuthError.profileFetchFailed
