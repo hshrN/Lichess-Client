@@ -18,7 +18,9 @@ struct ContentView: View {
     NavigationStack {
       Group {
         if model.isInGame {
-          LiveBoardView(model: model)
+          LiveBoardView(model: model) {
+            showingSettings = true
+          }
         } else if !model.isConfigured {
           WelcomeView(model: model) {
             showingSettings = true
@@ -36,31 +38,8 @@ struct ContentView: View {
         }
       }
       .navigationTitle("Rapid")
-      // Welcome and Home carry their own headers.
-      .toolbar(model.isInGame ? .automatic : .hidden, for: .navigationBar)
-      .toolbar {
-        if model.isInGame {
-          ToolbarItem(placement: .topBarLeading) {
-            Button("Home", systemImage: "chevron.left") {
-              model.returnHome()
-            }
-          }
-        }
-
-        ToolbarItemGroup(placement: .topBarTrailing) {
-          Button("Refresh", systemImage: "arrow.clockwise") {
-            model.refreshMockStream()
-          }
-          .labelStyle(.iconOnly)
-          .accessibilityLabel("Refresh stream")
-
-          Button("Settings", systemImage: "ellipsis.circle") {
-            showingSettings = true
-          }
-          .labelStyle(.iconOnly)
-          .accessibilityLabel("Settings")
-        }
-      }
+      // Welcome, Home and the game carry their own headers.
+      .toolbar(.hidden, for: .navigationBar)
       .sheet(isPresented: $showingOpenInvite) {
         OpenChallengeInviteView(model: model)
       }

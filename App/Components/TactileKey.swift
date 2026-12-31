@@ -7,6 +7,8 @@ struct TactileKeyStyle: ButtonStyle {
     case primary
     /// Pale blue face and blue ink, for a selected or held key.
     case chosen
+    /// Red face, only for confirming that a game is given up.
+    case danger
   }
 
   enum Size {
@@ -90,16 +92,18 @@ private struct TactileKeyBody: View {
   var body: some View {
     let isPrimary = style.variant == .primary
     let isChosen = style.variant == .chosen
+    let isDanger = style.variant == .danger
     let colors = TactileTheme.Colors.self
     let face = style.tint?.face
-      ?? (isPrimary ? colors.primaryFace : isChosen ? colors.chosenFace : colors.keyFace)(scheme)
-    let side = (isPrimary ? colors.primarySide : colors.keySide)(scheme)
+      ?? (isPrimary ? colors.primaryFace : isDanger ? colors.dangerFace
+        : isChosen ? colors.chosenFace : colors.keyFace)(scheme)
+    let side = (isPrimary ? colors.primarySide : isDanger ? colors.dangerSide : colors.keySide)(scheme)
     let ring = (isPrimary ? colors.primaryRing : colors.keyRing)(scheme)
     let highlight = (isPrimary ? colors.primaryHl : colors.keyHl)(scheme)
     let contact = (isPrimary ? colors.primaryContact : colors.keyContact)(scheme)
     let ambient = (isPrimary ? colors.primaryAmbient : colors.keyAmbient)(scheme)
     let ink = style.tint?.ink
-      ?? (isPrimary ? colors.inkOnAccent : isChosen ? colors.chosenInk : colors.ink)(scheme)
+      ?? (isPrimary || isDanger ? colors.inkOnAccent : isChosen ? colors.chosenInk : colors.ink)(scheme)
 
     label
       .foregroundStyle(ink)

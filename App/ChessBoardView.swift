@@ -1,16 +1,35 @@
 import ChessKit
 import SwiftUI
 
+/// A pawn waiting on the last rank for the player's choice.
+struct ChessBoardPromotion {
+  var square: Square
+  var color: Piece.Color
+  var select: (PromotionPieceOption) -> Void
+  var cancel: () -> Void
+}
+
 struct ChessBoardView: View {
   var state: ChessBoardState
   var isInteractionEnabled = true
   var syncingMessage: String?
+  /// Defaults to dimming a board that can't be tapped.
+  var isDimmed: Bool?
+  var promotion: ChessBoardPromotion?
   var onSelectSquare: (Square) -> Void
 
   @AppStorage(AppPreferences.pieceThemeKey) private var pieceThemeRawValue = AppPreferences.defaultPieceTheme.rawValue
   @AppStorage(AppPreferences.boardStyleKey) private var boardStyleRawValue = AppPreferences.defaultBoardStyle.rawValue
 
   @Environment(\.colorScheme) private var scheme
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var pendingTap: (move: ChessBoardMoveHighlight, pieceCount: Int)?
+  @State private var landing: LandingBeat?
+
+  private struct LandingBeat: Equatable {
+    let square: Square
+    let isCapture: Bool
+  }
 
   var body: some View {
     Group {
@@ -20,8 +39,8 @@ struct ChessBoardView: View {
         framedBoard
       }
     }
-    .opacity(isInteractionEnabled ? 1 : 0.72)
-    .allowsHitTesting(isInteractionEnabled)
+    .opacity((isDimmed ?? !isInteractionEnabled) ? 0.72 : 1)
+    .saturation((isDimmed ?? false) ? 0.6 : 1)
     .overlay {
       if let syncingMessage {
         Text(syncingMessage)
@@ -31,9 +50,56 @@ struct ChessBoardView: View {
           .background(Color(.systemBackground).opacity(0.92), in: .capsule)
       }
     }
-    .animation(.snappy(duration: 0.24), value: state.lastMove)
-    .animation(.smooth(duration: 0.18), value: state.selectedSquare)
-    .animation(.smooth(duration: 0.18), value: state.legalTargets)
+    .animation(reduceMotion ? nil : .snappy(duration: 0.12), value: state.lastMove)
+    .animation(reduceMotion ? nil : .easeOut(duration: 0.08), value: state.selectedSquare)
+    .animation(reduceMotion ? nil : .easeOut(duration: 0.08), value: state.legalTargets)
+    .sensoryFeedback(.selection, trigger: state.selectedSquare) { _, selected in selected != nil }
+    .onChange(of: state.lastMove) { _, move in
+      defer { pendingTap = nil }
+      guard let pendingTap, let move, move == pendingTap.move else {
+        landing = nil
+        return
+      }
+      // Use the confirmed position, not destination occupancy (en passant lands on an empty square).
+      landing = LandingBeat(square: move.end, isCapture: state.board.position.pieces.count < pendingTap.pieceCount)
+    }
+    .sensoryFeedback(trigger: landing) { _, beat in
+      guard let beat else { return nil }
+      return beat.isCapture ? .impact(weight: .medium, intensity: 0.65) : .impact(weight: .light, intensity: 0.45)
+    }
+    .task(id: landing) {
+      guard let beat = landing else { return }
+      do {
+        try await Task.sleep(for: .milliseconds(beat.isCapture ? 160 : 80))
+      } catch { return }
+      guard !Task.isCancelled, landing == beat else { return }
+      withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) { landing = nil }
+    }
+    .onDisappear {
+      pendingTap = nil
+      landing = nil
+    }
+  }
+
+  /// Sits exactly over the 8 by 8 squares.
+  @ViewBuilder private func promotionOverlay(squareLength: CGFloat) -> some View {
+    if let promotion, let index = state.orderedSquares.firstIndex(of: promotion.square) {
+      let fromTop = index / 8 == 0
+      ZStack(alignment: fromTop ? .topLeading : .bottomLeading) {
+        TactileTheme.Board.promoScrim(scheme)
+          .contentShape(.rect)
+          .onTapGesture { promotion.cancel() }
+          .accessibilityHidden(true)
+        PromotionPickerView(
+          color: promotion.color, onSelect: promotion.select, onCancel: promotion.cancel,
+          columnSquare: squareLength, growsDownward: fromTop
+        )
+        .offset(x: CGFloat(index % 8) * squareLength)
+      }
+      .frame(width: squareLength * 8, height: squareLength * 8)
+      .accessibilityAddTraits(.isModal)
+      .accessibilityAction(.escape) { promotion.cancel() }
+    }
   }
 
   /// The handoff board: a raised slab of enamel tiles set in grout.
@@ -57,6 +123,7 @@ struct ChessBoardView: View {
       .frame(width: length, height: length)
       .background(TactileTheme.Board.grout(scheme))
       .clipShape(.rect(cornerRadius: radius))
+      .overlay { promotionOverlay(squareLength: length / 8) }
       .overlay {
         RoundedRectangle(cornerRadius: radius)
           .strokeBorder(
@@ -106,7 +173,16 @@ struct ChessBoardView: View {
     let isLastMoveSquare = state.lastMove?.start == square || state.lastMove?.end == square
     let isCheckedKingSquare = state.checkedKingSquare == square
 
+    let isLanding = landing?.square == square
+    let lifted = isSelected && !reduceMotion
+
     return Button {
+      // Observe the tap for feedback; the model still handles every tap, including invalid ones.
+      if isTarget, let start = state.selectedSquare {
+        pendingTap = (ChessBoardMoveHighlight(start: start, end: square), state.board.position.pieces.count)
+      } else {
+        pendingTap = nil
+      }
       onSelectSquare(square)
     } label: {
       if boardStyle == .tactileBlue {
@@ -123,6 +199,8 @@ struct ChessBoardView: View {
             ChessAssetImage.uiImage(theme: pieceTheme, imageName: pieceTheme.imageName(for: $0))
           },
           fallback: piece.map(fallbackSymbol),
+          isLandingCapture: isLanding && landing?.isCapture == true,
+          isSettling: isLanding && !reduceMotion,
           length: length
         )
       } else {
@@ -157,20 +235,36 @@ struct ChessBoardView: View {
           }
         }
 
-        pieceImage(piece, isSelected: isSelected)
+        if isLanding, landing?.isCapture == true {
+          RoundedRectangle(cornerRadius: 6)
+            .strokeBorder(Color.primary.opacity(0.4), lineWidth: 2)
+            .padding(4)
+        }
+
+        pieceImage(piece)
+          .scaleEffect(lifted ? 1.15 : (isLanding && !reduceMotion ? 0.96 : 1))
+          .offset(y: lifted ? -length * 0.07 : 0)
+          .shadow(color: .black.opacity(lifted ? 0.25 : 0.16), radius: lifted ? 5 : 3, y: lifted ? 5 : 2)
       }
       .frame(width: length, height: length)
       .contentShape(.rect)
       }
     }
     .frame(width: length, height: length)
-    .buttonStyle(.plain)
-    .sensoryFeedback(.selection, trigger: state.selectedSquare == square)
+    .buttonStyle(LegalTargetPressStyle(isTarget: isTarget))
+    .allowsHitTesting(isInteractionEnabled)
+    // Also stops VoiceOver from activating a square the board won't accept.
+    .disabled(!isInteractionEnabled)
+    .accessibilityHidden(promotion != nil)
     .accessibilityLabel(accessibilityLabel(square: square, piece: piece, isTarget: isTarget))
+    .accessibilityValue(
+      [isSelected ? "Selected" : nil, isTarget && piece != nil ? "Can capture" : nil,
+       isCheckedKingSquare ? "In check" : nil].compactMap(\.self).joined(separator: ", "))
+    .accessibilityAddTraits(isSelected ? .isSelected : [])
   }
 
   @ViewBuilder
-  private func pieceImage(_ piece: Piece?, isSelected: Bool) -> some View {
+  private func pieceImage(_ piece: Piece?) -> some View {
     if let piece,
        let image = ChessAssetImage.uiImage(theme: pieceTheme, imageName: pieceTheme.imageName(for: piece)) {
       Image(uiImage: image.withRenderingMode(.alwaysOriginal))
@@ -179,8 +273,6 @@ struct ChessBoardView: View {
         .interpolation(.high)
         .scaledToFit()
         .padding(4)
-        .scaleEffect(isSelected ? 1.06 : 1)
-        .shadow(color: .black.opacity(0.16), radius: 3, y: 2)
     } else if let piece {
       Text(fallbackSymbol(for: piece))
         .font(.system(size: 28, weight: .semibold))
@@ -217,6 +309,7 @@ struct ChessBoardView: View {
             }
           }
         }
+        .overlay { promotionOverlay(squareLength: squareLength) }
 
         rankLabels(squareLength: squareLength, gutterLength: gutterLength)
           .frame(width: gutterLength)
@@ -318,6 +411,8 @@ private struct TactileSquare: View {
   var fileLabel: String?
   var image: UIImage?
   var fallback: String?
+  var isLandingCapture: Bool
+  var isSettling: Bool
   var length: CGFloat
 
   @Environment(\.colorScheme) private var scheme
@@ -390,7 +485,12 @@ private struct TactileSquare: View {
             center: .center, startRadius: 0, endRadius: length * 0.707))
       }
 
+      if isLandingCapture {
+        tile.strokeBorder(Color.primary.opacity(0.4), lineWidth: 2).padding(3)
+      }
+
       piece(isLifted: isLifted)
+        .scaleEffect(isSettling ? 0.96 : 1)
     }
     .frame(width: length, height: length)
     .overlay(alignment: .topLeading) { coordinate(rankLabel).padding(.leading, 4).padding(.top, 3) }
@@ -443,6 +543,23 @@ private struct TactileSquare: View {
           : .system(size: TactileTheme.Geometry.coordSize, weight: .semibold))
         .foregroundStyle(coordinateColor)
         .accessibilityHidden(true)
+    }
+  }
+}
+
+// The inset ring changes only the label's appearance, not the tap target or move routing.
+private struct LegalTargetPressStyle: ButtonStyle {
+  let isTarget: Bool
+
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label.overlay {
+      if isTarget && configuration.isPressed {
+        RoundedRectangle(cornerRadius: 6)
+          .strokeBorder(Color.primary.opacity(0.55), lineWidth: 3)
+          .padding(2)
+          .allowsHitTesting(false)
+          .accessibilityHidden(true)
+      }
     }
   }
 }

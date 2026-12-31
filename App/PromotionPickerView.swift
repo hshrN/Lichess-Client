@@ -5,10 +5,47 @@ struct PromotionPickerView: View {
   var color: Piece.Color
   var onSelect: (PromotionPieceOption) -> Void
   var onCancel: () -> Void
+  /// Set when the keys stand on the promotion file of a board; `nil` lays them out in a sheet.
+  var columnSquare: CGFloat?
+  var growsDownward = true
 
   @AppStorage(AppPreferences.pieceThemeKey) private var pieceThemeRawValue = AppPreferences.defaultPieceTheme.rawValue
 
   var body: some View {
+    if let columnSquare {
+      column(square: columnSquare)
+    } else {
+      sheet
+    }
+  }
+
+  /// Queen is nearest the promotion square, Cancel furthest.
+  private func column(square: CGFloat) -> some View {
+    let options = PromotionPieceOption.allCases
+    return VStack(spacing: 0) {
+      if !growsDownward { cancelKey(square: square) }
+      ForEach(growsDownward ? Array(options) : options.reversed()) { option in
+        Button {
+          onSelect(option)
+        } label: {
+          pieceImage(for: option).frame(width: square - 8, height: square - 8)
+        }
+        .buttonStyle(PromotionKeyStyle(length: square))
+        .accessibilityLabel(option.title)
+      }
+      if growsDownward { cancelKey(square: square) }
+    }
+  }
+
+  private func cancelKey(square: CGFloat) -> some View {
+    Button(action: onCancel) {
+      Image(systemName: "xmark").font(.system(size: 17, weight: .semibold))
+    }
+    .buttonStyle(PromotionKeyStyle(length: square))
+    .accessibilityLabel("Cancel promotion")
+  }
+
+  private var sheet: some View {
     VStack(alignment: .leading, spacing: 16) {
       Text("Choose Promotion")
         .font(.headline)
@@ -85,5 +122,22 @@ struct PromotionPickerView: View {
       suffix = "N"
     }
     return "\(prefix)\(suffix)"
+  }
+}
+
+private struct PromotionKeyStyle: ButtonStyle {
+  var length: CGFloat
+  @Environment(\.colorScheme) private var scheme
+
+  func makeBody(configuration: Configuration) -> some View {
+    let shape = RoundedRectangle(cornerRadius: 10)
+    configuration.label
+      .foregroundStyle(TactileTheme.Colors.ink(scheme))
+      .frame(width: length - 2, height: length - 4)
+      .background(TactileTheme.Colors.keyFace(scheme), in: shape)
+      .offset(y: configuration.isPressed ? 2 : 0)
+      .background { shape.fill(TactileTheme.Colors.keySide(scheme)).offset(y: 3) }
+      .frame(width: length, height: length)
+      .contentShape(.rect)
   }
 }

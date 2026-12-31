@@ -1,297 +1,379 @@
+import ChessKit
 import SwiftUI
 
 struct LiveBoardView: View {
   @Bindable var model: LichessClientModel
+  var showSettings: () -> Void = {}
+
+  private enum Sheet: Identifiable {
+    case more
+    case chat
+    case confirm(GameConfirmation)
+
+    var id: String {
+      switch self {
+      case .more: "more"
+      case .chat: "chat"
+      case .confirm(let confirmation): confirmation.id
+      }
+    }
+  }
+
+  @State private var sheet: Sheet?
+  @State private var opensSettingsAfterSheet = false
+  @State private var seenChatCount = 0
+
+  @Environment(\.colorScheme) private var scheme
+  @Environment(\.dynamicTypeSize) private var typeSize
+
+  private var game: LichessGame { model.activeGame }
+  private var isOver: Bool { GameState.isOver(game.status) }
+  private var canClaim: Bool {
+    model.opponentPresenceMessage != nil && (model.canClaimVictory || model.canClaimDraw)
+  }
+  private var isReconnecting: Bool { !isOver && GameState.isReconnecting(model.events) }
+  private var myColor: Piece.Color { game.myColor.lowercased() == "white" ? .white : .black }
 
   var body: some View {
-    ScrollView {
-      VStack(spacing: 14) {
-        gameHeader
-        if model.activeGame.status != "started" {
-          statusBanner
+    GeometryReader { proxy in
+      if proxy.size.width > proxy.size.height {
+        HStack(spacing: TactileTheme.Space.s3) {
+          board.frame(width: max(proxy.size.height - TactileTheme.Space.s3 * 2, 0))
+          ScrollView {
+            VStack(spacing: TactileTheme.Space.s2) {
+              topBar
+              moveStrip
+              opponentRow
+              playerRow
+              bottomArea
+            }
+          }
         }
-        ClockStrip(game: model.activeGame, side: .opponent)
-        ChessBoardStage(model: model)
-        ClockStrip(game: model.activeGame, side: .player)
-        gameActions
-        OpponentPresenceView(model: model)
-        chatSection
+        .padding(.horizontal, TactileTheme.Space.s3)
+        .padding(.vertical, TactileTheme.Space.s2)
+      } else if typeSize.isAccessibilitySize {
+        // Large text scrolls with the page so nothing squeezes the board.
+        ScrollView { portrait }
+      } else {
+        // Everything stays on screen: the board gives up height when a card needs it.
+        portrait
       }
-      .frame(maxWidth: 520)
+    }
+    .background(TactileTheme.Colors.bg(scheme).ignoresSafeArea())
+    .sheet(item: $sheet, onDismiss: {
+      if opensSettingsAfterSheet {
+        opensSettingsAfterSheet = false
+        showSettings()
+      }
+    }) { sheet in
+      sheetContent(sheet)
+    }
+    .onChange(of: sheet?.id) { old, new in
+      if old == "chat" || new == "chat" { seenChatCount = game.chat.count }
+    }
+    .onChange(of: game.id) {
+      sheet = nil
+      seenChatCount = 0
+    }
+    // A finished game has nothing left to confirm; an open chat stays.
+    .onChange(of: isOver) { if isOver, sheet?.id != "chat" { sheet = nil } }
+    .onChange(of: game.lastMove) { announceMove() }
+  }
+
+  private var portrait: some View {
+    VStack(spacing: TactileTheme.Space.s2) {
+      topBar
+      moveStrip
+      opponentRow.padding(.horizontal, TactileTheme.Space.pageMargin)
+      board
+        .padding(.horizontal, TactileTheme.Space.s2)
+        .layoutPriority(1)
+      playerRow.padding(.horizontal, TactileTheme.Space.pageMargin)
+      if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
+      bottomArea
+    }
+    .frame(maxWidth: 520)
+    .frame(maxWidth: .infinity)
+  }
+
+  // MARK: Header
+
+  private var title: String {
+    if isOver { return "Game over" }
+    if isReconnecting { return "Reconnecting" }
+    if !model.hasLoadedGameState { return "Syncing board…" }
+    if model.pendingPromotion != nil { return "Choose a piece" }
+    if model.isSubmittingMove { return "Sending move…" }
+    return game.isMyTurn ? "Your move" : "\(game.opponent) to move"
+  }
+
+  private var topBar: some View {
+    HStack(spacing: 0) {
+      Button("Home", systemImage: "chevron.left") {
+        if isOver { model.returnHome() } else { sheet = .confirm(.leave) }
+      }
+      .labelStyle(.iconOnly)
+      .font(.title3.weight(.medium))
+      .frame(width: TactileTheme.Size.touchTargetMin, height: TactileTheme.Size.touchTargetMin)
+      .contentShape(.rect)
+
+      VStack(spacing: 2) {
+        Text(title)
+          .tactileText(TactileTheme.TypeScale.headline)
+          .accessibilityAddTraits(.isHeader)
+        Text(game.speed)
+          .tactileText(TactileTheme.TypeScale.caption)
+          .foregroundStyle(TactileTheme.Colors.ink2(scheme))
+      }
+      .multilineTextAlignment(.center)
       .frame(maxWidth: .infinity)
-      .padding(.horizontal, 12)
-      .padding(.vertical, 10)
+
+      Color.clear
+        .frame(width: TactileTheme.Size.touchTargetMin, height: 1)
+        .accessibilityHidden(true)
     }
-    .background(Color(.systemGroupedBackground))
-    .sheet(isPresented: promotionPickerIsPresented) {
-      if let color = model.pendingPromotionColor {
-        PromotionPickerView(
-          color: color,
-          onSelect: model.choosePromotion,
-          onCancel: model.cancelPromotion
-        )
-        .presentationDetents([.height(220)])
-      }
-    }
+    .foregroundStyle(TactileTheme.Colors.ink(scheme))
+    .padding(.horizontal, TactileTheme.Space.s2)
   }
 
-  private var gameHeader: some View {
-    HStack(spacing: 12) {
-      VStack(alignment: .leading, spacing: 4) {
-        Text(headerTitle)
-          .font(.title2.bold())
-        Text("\(model.activeGame.opponent) • \(model.activeGame.speed)")
-          .font(.subheadline)
-          .foregroundStyle(.secondary)
-          .lineLimit(1)
-      }
-
-      Spacer()
-
-      Label(model.activeGame.myColor, systemImage: "circle.lefthalf.filled")
-        .font(.caption.weight(.semibold))
-        .foregroundStyle(.secondary)
-        .labelStyle(.titleAndIcon)
-    }
+  private var moveStrip: some View {
+    // Before the full state arrives the model only knows the latest move.
+    GameMoveStrip(plies: model.hasLoadedGameState ? GameState.history(moves: game.moves, board: model.board) : [])
   }
 
-  private var statusBanner: some View {
-    HStack(spacing: 10) {
-      Image(systemName: "info.circle")
-        .foregroundStyle(.tint)
-      Text("Status: \(model.activeGame.status.capitalized)")
-        .font(.subheadline.weight(.semibold))
-      Spacer()
-    }
-    .padding(12)
-    .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 14))
+  // MARK: Players and board
+
+  private var opponentRow: some View {
+    playerRow(
+      name: game.opponent, isMe: false, color: myColor.opposite, clock: myColor == .white ? game.blackTime : game.whiteTime,
+      isToMove: !game.isMyTurn, note: model.opponentPresenceMessage == nil ? nil : "Left the game")
   }
 
-  private var headerTitle: String {
-    if model.activeGame.status != "started" {
-      return model.activeGame.status.capitalized
-    }
-    return model.activeGame.isMyTurn ? "Your move" : "Waiting"
+  private var playerRow: some View {
+    playerRow(
+      name: model.accountUsername.isEmpty ? "You" : model.accountUsername, isMe: true, color: myColor, clock: myColor == .white ? game.whiteTime : game.blackTime,
+      isToMove: game.isMyTurn, note: nil)
   }
 
-  private var promotionPickerIsPresented: Binding<Bool> {
-    Binding(
-      get: { model.pendingPromotion != nil },
-      set: { isPresented in
-        if !isPresented {
-          model.cancelPromotion()
+  private func playerRow(
+    name: String, isMe: Bool, color: Piece.Color, clock: String, isToMove: Bool, note: String?
+  ) -> some View {
+    GamePlayerRow(
+      name: name,
+      isMe: isMe,
+      colorName: color == .white ? "White" : "Black",
+      note: note,
+      seconds: model.hasLoadedGameState ? GameState.seconds(in: clock) : nil,
+      speed: game.speed,
+      isToMove: isToMove && !isOver && model.hasLoadedGameState,
+      isStale: isOver || isReconnecting)
+  }
+
+  private var board: some View {
+    ChessBoardView(
+      state: model.chessBoardState,
+      isInteractionEnabled: model.hasLoadedGameState && game.isMyTurn && game.status == "started"
+        && !model.isSubmittingMove && !isReconnecting,
+      syncingMessage: model.hasLoadedGameState ? nil : "Syncing board…",
+      isDimmed: !model.hasLoadedGameState || isReconnecting,
+      promotion: model.pendingPromotionColor.flatMap { color in
+        model.pendingPromotion.map {
+          ChessBoardPromotion(
+            square: $0.end, color: color, select: model.choosePromotion, cancel: model.cancelPromotion)
         }
-      }
+      },
+      onSelectSquare: model.selectBoardSquare
     )
   }
 
-  private var gameActions: some View {
-    HStack(spacing: 10) {
-      Button("Draw", systemImage: "equal") {
-        model.offerDraw()
-      }
-      .buttonStyle(.bordered)
-      .disabled(model.isSubmittingGameAction)
+  // MARK: Actions, notices and result
 
-      Button("Resign", systemImage: "flag") {
-        model.resign()
+  private var bottomArea: some View {
+    VStack(spacing: TactileTheme.Space.s3) {
+      if isReconnecting {
+        TactileNotice(
+          kind: .warning, systemImage: "wifi.exclamationmark",
+          message: "Reconnecting. Your clock keeps running on Lichess.")
       }
-      .buttonStyle(.bordered)
-      .disabled(model.isSubmittingGameAction)
-
-      Spacer()
-
-      Menu {
-        Button("Abort", systemImage: "stop") {
-          model.abort()
-        }
-        Button("Takeback", systemImage: "arrow.uturn.backward") {
-          model.requestTakeback()
-        }
-        Button("Claim Victory", systemImage: "crown") {
-          model.claimVictory()
-        }
-        Button("Claim Draw", systemImage: "equal.square") {
-          model.claimDraw()
-        }
-        Button("Berserk", systemImage: "bolt") {
-          model.berserk()
-        }
-        Button("Flip Board", systemImage: "arrow.triangle.2.circlepath") {
-          model.flipBoard()
-        }
-      } label: {
-        Label("More", systemImage: "ellipsis")
-          .labelStyle(.iconOnly)
+      if let message = model.opponentPresenceMessage, !isOver {
+        presenceCard(message)
       }
-      .buttonStyle(.bordered)
+      if isOver {
+        resultView
+      } else if !canClaim {
+        keyRow {
+          actionKey("Draw", "circle.lefthalf.filled") { sheet = .confirm(.draw) }
+            .disabled(model.isSubmittingGameAction || game.status != "started")
+          actionKey("Resign", "flag") { sheet = .confirm(.resign) }
+            .disabled(model.isSubmittingGameAction || game.status != "started")
+          chatKey
+          moreKey
+        }
+      }
+    }
+    .padding(.horizontal, TactileTheme.Space.pageMargin)
+    .padding(.top, TactileTheme.Space.s2)
+    .padding(.bottom, TactileTheme.Space.s2)
+  }
+
+  private func keyRow(@ViewBuilder _ keys: () -> some View) -> some View {
+    // Four abreast, or two rows once the text is large.
+    let columns = Array(
+      repeating: GridItem(.flexible(), spacing: TactileTheme.Space.s3),
+      count: typeSize.isAccessibilitySize ? 2 : 4)
+    return LazyVGrid(columns: columns, spacing: TactileTheme.Space.s3, content: keys)
+  }
+
+  private func actionKey(
+    _ title: String, _ systemImage: String, badge: Bool = false, action: @escaping () -> Void
+  ) -> some View {
+    Button(action: action) {
+      VStack(spacing: TactileTheme.Space.s1) {
+        Image(systemName: systemImage)
+          .font(.system(size: 20))
+          .frame(height: 22)
+          .overlay(alignment: .topTrailing) {
+            if badge {
+              Circle()
+                .fill(TactileTheme.Colors.primaryFace(scheme))
+                .frame(width: 8, height: 8)
+                .offset(x: 6, y: -3)
+            }
+          }
+          .accessibilityHidden(true)
+        Text(title).tactileText(TactileTheme.Size.ActionKey.label)
+      }
+    }
+    .buttonStyle(TactileKeyStyle(size: .tile))
+  }
+
+  private var chatKey: some View {
+    let unread = game.chat.count > seenChatCount
+    return actionKey("Chat", "bubble.left", badge: unread) { sheet = .chat }
+      .accessibilityValue(unread ? "New messages" : "")
+  }
+
+  private var moreKey: some View {
+    actionKey("More", "ellipsis") { sheet = .more }
       .accessibilityLabel("More game actions")
-      .disabled(model.isSubmittingGameAction)
-    }
   }
 
-  private var chatSection: some View {
-    DisclosureGroup {
-      ChatComposerView(model: model)
-        .padding(.top, 8)
-    } label: {
-      Label("Chat", systemImage: "bubble.left.and.bubble.right")
-        .font(.subheadline.weight(.semibold))
-    }
-    .padding(14)
-    .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 14))
-  }
-}
-
-private enum ClockSide {
-  case player
-  case opponent
-}
-
-private struct ClockStrip: View {
-  var game: LichessGame
-  var side: ClockSide
-
-  var body: some View {
-    HStack {
-      VStack(alignment: .leading, spacing: 3) {
-        Text(name)
-          .font(.caption)
-          .foregroundStyle(.secondary)
-        Text(time)
-          .font(.title2.monospacedDigit().weight(.semibold))
+  private func presenceCard(_ message: String) -> some View {
+    VStack(alignment: .leading, spacing: TactileTheme.Space.s3) {
+      HStack(alignment: .top, spacing: 0) {
+        VStack(alignment: .leading, spacing: 2) {
+          Text("\(game.opponent) left the game")
+            .tactileText(TactileTheme.TypeScale.headline)
+            .foregroundStyle(TactileTheme.Colors.ink(scheme))
+          Text(message)
+            .tactileText(TactileTheme.TypeScale.caption)
+            .fixedSize(horizontal: false, vertical: true)
+            .foregroundStyle(TactileTheme.Colors.ink2(scheme))
+        }
+        .accessibilityElement(children: .combine)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        if canClaim {
+          // The action keys step aside for the claim keys; chat and More stay reachable.
+          iconButton("Chat", "bubble.left") { sheet = .chat }
+          iconButton("More game actions", "ellipsis") { sheet = .more }
+        }
       }
-
-      Spacer()
-
-      if isActive {
-        Image(systemName: "timer")
-          .foregroundStyle(.tint)
-      }
-    }
-    .padding(14)
-    .background(isActive ? Color.accentColor.opacity(0.13) : Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 14))
-  }
-
-  private var isPlayerWhite: Bool {
-    game.myColor.localizedCaseInsensitiveCompare("white") == .orderedSame
-  }
-
-  private var isWhiteClock: Bool {
-    switch side {
-    case .player:
-      isPlayerWhite
-    case .opponent:
-      !isPlayerWhite
-    }
-  }
-
-  private var name: String {
-    switch side {
-    case .player:
-      "You"
-    case .opponent:
-      game.opponent
-    }
-  }
-
-  private var time: String {
-    isWhiteClock ? game.whiteTime : game.blackTime
-  }
-
-  private var isActive: Bool {
-    if game.isMyTurn {
-      return side == .player
-    }
-    return side == .opponent
-  }
-}
-
-private struct ChessBoardStage: View {
-  @Bindable var model: LichessClientModel
-
-  var body: some View {
-    ZStack(alignment: .bottomTrailing) {
-      ChessBoardView(
-        state: model.chessBoardState,
-        isInteractionEnabled: model.hasLoadedGameState && model.activeGame.isMyTurn && model.activeGame.status == "started" && !model.isSubmittingMove,
-        syncingMessage: model.hasLoadedGameState ? nil : "Syncing board…",
-        onSelectSquare: model.selectBoardSquare
-      )
-
-      if model.isSubmittingMove {
-        Label("Submitting…", systemImage: "hourglass")
-          .font(.caption.weight(.semibold))
-          .padding(.horizontal, 10)
-          .padding(.vertical, 7)
-          .background(Color(.systemBackground).opacity(0.92), in: .capsule)
-          .padding(10)
-      }
-    }
-  }
-}
-
-private struct OpponentPresenceView: View {
-  @Bindable var model: LichessClientModel
-
-  var body: some View {
-    if let message = model.opponentPresenceMessage {
-      HStack(spacing: 10) {
-        Image(systemName: "person.crop.circle.badge.exclamationmark")
-          .foregroundStyle(.tint)
-
-        Text(message)
-          .font(.subheadline)
-          .frame(maxWidth: .infinity, alignment: .leading)
-
-        if model.canClaimVictory {
-          Button("Claim", systemImage: "crown") {
-            model.claimVictory()
+      if canClaim {
+        HStack(spacing: TactileTheme.Space.s3) {
+          if model.canClaimDraw {
+            Button("Call it a draw") { model.claimDraw() }
+              .buttonStyle(TactileKeyStyle())
           }
-          .buttonStyle(.borderedProminent)
-          .disabled(model.isSubmittingGameAction)
-        } else if model.canClaimDraw {
-          Button("Claim", systemImage: "equal.square") {
-            model.claimDraw()
+          if model.canClaimVictory {
+            Button("Claim the win") { model.claimVictory() }
+              .buttonStyle(TactileKeyStyle(variant: .primary))
           }
-          .buttonStyle(.bordered)
-          .disabled(model.isSubmittingGameAction)
         }
+        .disabled(model.isSubmittingGameAction)
       }
-      .padding(14)
-      .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 14))
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .padding(TactileTheme.Space.s4)
+    .tactileWell()
+  }
+
+  private var resultView: some View {
+    let result = GameState.result(
+      status: game.status, boardState: model.board.state, myColor: myColor, opponent: game.opponent)
+
+    return VStack(alignment: .leading, spacing: TactileTheme.Space.s3) {
+      VStack(alignment: .leading, spacing: 2) {
+        Text(result.title)
+          .tactileText(TactileTheme.TypeScale.title)
+          .foregroundStyle(TactileTheme.Colors.ink(scheme))
+          .accessibilityAddTraits(.isHeader)
+        Text(result.detail)
+          .tactileText(TactileTheme.TypeScale.body)
+          .foregroundStyle(TactileTheme.Colors.ink2(scheme))
+      }
+      .accessibilityElement(children: .combine)
+      HStack(spacing: TactileTheme.Space.s3) {
+        actionKey("Home", "house") { model.returnHome() }
+        chatKey
+        moreKey
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+  }
+
+  private func iconButton(_ title: String, _ systemImage: String, action: @escaping () -> Void) -> some View {
+    Button(title, systemImage: systemImage, action: action)
+      .labelStyle(.iconOnly)
+      .foregroundStyle(TactileTheme.Colors.ink(scheme))
+      .frame(width: TactileTheme.Size.touchTargetMin, height: TactileTheme.Size.touchTargetMin)
+      .contentShape(.rect)
+  }
+
+  // MARK: Sheets and announcements
+
+  @ViewBuilder private func sheetContent(_ sheet: Sheet) -> some View {
+    switch sheet {
+    case .more:
+      GameMoreSheet(
+        model: model,
+        askToConfirm: { self.sheet = .confirm($0) },
+        openSettings: {
+          opensSettingsAfterSheet = true
+          self.sheet = nil
+        },
+        close: { self.sheet = nil })
+        .presentationDetents([.medium, .large])
+    case .chat:
+      GameChatSheet(model: model) { self.sheet = nil }
+        .presentationDetents([.medium, .large])
+    case .confirm(let confirmation):
+      GameConfirmSheet(
+        confirmation: confirmation,
+        opponent: game.opponent,
+        cancel: { self.sheet = nil },
+        confirm: {
+          self.sheet = nil
+          perform(confirmation)
+        })
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.height(260)])
     }
   }
-}
 
-private struct ChatComposerView: View {
-  @Bindable var model: LichessClientModel
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      HStack(spacing: 8) {
-        TextField("Message", text: $model.draftMessage)
-          .textFieldStyle(.roundedBorder)
-
-        Button("Send", systemImage: "paperplane.fill") {
-          model.sendChat()
-        }
-        .labelStyle(.iconOnly)
-        .buttonStyle(.borderedProminent)
-        .accessibilityLabel("Send chat")
-        .disabled(model.isSendingChat)
-      }
-
-      ForEach(model.activeGame.chat.prefix(2)) { line in
-        HStack {
-          Text(line.user)
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.secondary)
-          Text(line.text)
-            .font(.subheadline)
-          Spacer()
-        }
-      }
+  private func perform(_ confirmation: GameConfirmation) {
+    switch confirmation {
+    case .resign: model.resign()
+    case .draw: model.offerDraw()
+    case .abort: model.abort()
+    case .berserk: model.berserk()
+    case .leave: model.returnHome()
     }
+  }
+
+  private func announceMove() {
+    guard model.hasLoadedGameState,
+          let move = GameState.spokenMove(game.lastMove, board: model.board) else { return }
+    // It is now my turn exactly when the other side made that move.
+    let text = game.isMyTurn ? "\(game.opponent) played \(move). Your move" : "You played \(move)"
+    AccessibilityNotification.Announcement(text).post()
   }
 }
