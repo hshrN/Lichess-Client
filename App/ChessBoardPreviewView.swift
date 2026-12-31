@@ -4,49 +4,47 @@ struct ChessBoardPreviewView: View {
   @State private var game = ChessPreviewGameModel()
   @State private var showingGamePreview = false
 
+  @Environment(\.colorScheme) private var scheme
+
   var body: some View {
-    VStack(spacing: 12) {
+    VStack(spacing: TactileTheme.Space.s3) {
       ChessBoardView(
         state: game.chessBoardState,
-        isInteractionEnabled: true,
-        syncingMessage: nil,
+        promotion: game.pendingPromotion.map {
+          ChessBoardPromotion(
+            square: $0.end, color: $0.color, select: game.choosePromotion, cancel: game.cancelPromotion)
+        },
         onSelectSquare: game.selectBoardSquare
       )
 
-      VStack(spacing: 8) {
-        Text(game.statusDetail)
-          .font(.caption.weight(.semibold))
-          .foregroundStyle(.secondary)
+      Text("\(game.statusDetail) · \(game.moveCountLabel)")
+        .tactileText(TactileTheme.TypeScale.caption)
+        .foregroundStyle(TactileTheme.Colors.ink2(scheme))
+        .accessibilityIdentifier("previewStatus")
 
-        Text(game.moveCountLabel)
-          .font(.caption2)
-          .foregroundStyle(.tertiary)
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: TactileTheme.Space.s3) { keys }
+        VStack(spacing: TactileTheme.Space.s3) { keys }
       }
-
-      HStack(spacing: 8) {
-        Button("Reset", systemImage: "arrow.counterclockwise") {
-          game.reset()
-        }
-        .buttonStyle(.bordered)
-        .disabled(!game.canReset)
-
-        Button("Flip", systemImage: "arrow.triangle.2.circlepath") {
-          game.flipBoard()
-        }
-        .buttonStyle(.bordered)
-      }
-
-      Button("Game Preview", systemImage: "arrow.up.left.and.arrow.down.right") {
-        showingGamePreview = true
-      }
-      .buttonStyle(.borderedProminent)
-      .frame(maxWidth: .infinity)
     }
     .fullScreenCover(isPresented: $showingGamePreview) {
       NavigationStack {
         ChessGamePreviewView(game: game)
       }
     }
+  }
+
+  @ViewBuilder private var keys: some View {
+    Button("Reset") { game.reset() }
+      .buttonStyle(TactileKeyStyle(size: .small))
+      .accessibilityLabel("Reset preview board")
+      .disabled(!game.canReset)
+    Button("Flip") { game.flipBoard() }
+      .buttonStyle(TactileKeyStyle(size: .small))
+      .accessibilityLabel("Flip preview board")
+    Button("Full screen") { showingGamePreview = true }
+      .buttonStyle(TactileKeyStyle(size: .small))
+      .accessibilityLabel("Open full screen preview")
   }
 }
 

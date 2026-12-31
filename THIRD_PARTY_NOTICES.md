@@ -11,11 +11,11 @@ This project uses open-source dependencies that must be acknowledged when distri
 
 The MIT license permits use, copying, modification, publishing, sublicensing, selling, and distribution, including commercial App Store distribution, provided the copyright and permission notice are included with substantial copies of the software.
 
-Before App Store release, add the full upstream MIT license text to the app’s acknowledgements/legal screen or bundled notices.
+The full license text is shown in the app under Settings → About and licences.
 
 ## Bundled artwork and fonts
 
 - Porcelain chess pieces: Chess pieces by Colin M.L. Burnett (Cburnett), from Wikimedia Commons, used under the BSD licence.
 - Geist: Geist by Vercel, SIL Open Font License 1.1.
 
-Full notices are in `ASSET_CREDITS.md`. The app does not yet have an in-app licences screen; add one showing these notices before distributing it.
+Full notices are in `ASSET_CREDITS.md`. The app shows the credits and license texts under Settings → About and licences (`App/Licences.swift`); keep the two in step.

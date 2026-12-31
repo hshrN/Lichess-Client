@@ -1,159 +1,145 @@
 import SwiftUI
 
+/// F1 Settings, reached from Welcome, Home and the game's More sheet.
 struct ConnectionSettingsView: View {
+  @Bindable var model: LichessClientModel
+
   @AppStorage("appearanceMode") private var appearanceModeRaw = AppearanceMode.system.rawValue
   @AppStorage(AppPreferences.pieceThemeKey) private var pieceThemeRawValue = AppPreferences.defaultPieceTheme.rawValue
   @AppStorage(AppPreferences.boardStyleKey) private var boardStyleRawValue = AppPreferences.defaultBoardStyle.rawValue
   @AppStorage(AppPreferences.soundEnabledKey) private var soundEnabled = AppPreferences.soundEnabled
   @AppStorage(AppPreferences.autoPromoteToQueenKey) private var autoPromoteToQueen = AppPreferences.autoPromoteToQueen
   @AppStorage("devToolsEnabled") private var devToolsEnabled = false
-  @Bindable var model: LichessClientModel
+
+  @State private var confirmsSignOut = false
+
+  @Environment(\.colorScheme) private var scheme
+  @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 14) {
-      Text("Account")
-        .font(.headline)
+    SettingsPage(title: "Settings") {
+      account
+      if let authError = model.authError {
+        TactileErrorNotice(message: authError)
+      }
 
-      HStack(spacing: 12) {
-        Image(systemName: model.isConfigured ? "person.crop.circle.badge.checkmark" : "person.crop.circle.badge.questionmark")
-          .font(.title2)
-          .foregroundStyle(.tint)
+      SettingsLabel(text: "Board")
+      BoardStylePicker(rawValue: $boardStyleRawValue)
+      NavigationLink {
+        BoardAppearanceView()
+      } label: {
+        SettingsRow(
+          title: "Pieces and board",
+          value: (PieceTheme(rawValue: pieceThemeRawValue) ?? AppPreferences.defaultPieceTheme).title)
+      }
+      .buttonStyle(.plain)
 
+      SettingsLabel(text: "Play")
+      VStack(spacing: 0) {
+        SettingsToggle(title: "Sounds", isOn: $soundEnabled)
+        SettingsToggle(title: "Always promote to queen", isOn: $autoPromoteToQueen)
+        appearance
+      }
+
+      SettingsLabel(text: "More")
+      VStack(spacing: 0) {
+        NavigationLink {
+          AboutView()
+        } label: {
+          SettingsRow(title: "About and licences")
+        }
+        .buttonStyle(.plain)
+
+        if model.isConfigured {
+          Button {
+            model.refreshMockStream()
+          } label: {
+            SettingsRow(title: "Check connection", subtitle: "Reconnects to Lichess", showsChevron: false)
+          }
+          .buttonStyle(.plain)
+        }
+
+        SettingsToggle(title: "Developer tools (internal testing)", isOn: $devToolsEnabled)
+        if devToolsEnabled {
+          NavigationLink {
+            DeveloperToolsView(model: model)
+          } label: {
+            SettingsRow(title: "Developer tools")
+          }
+          .buttonStyle(.plain)
+        }
+      }
+    }
+    .alert("Sign out?", isPresented: $confirmsSignOut) {
+      Button("Sign out", role: .destructive) {
+        Task { await model.signOut() }
+      }
+      Button("Cancel", role: .cancel) {}
+    } message: {
+      Text(model.isInGame
+        ? "This removes Lichess access from this device. Your running game stays open on Lichess."
+        : "This removes Lichess access from this device.")
+    }
+  }
+
+  private var account: some View {
+    VStack(alignment: .leading, spacing: TactileTheme.Space.s3) {
+      HStack(spacing: TactileTheme.Space.s3) {
+        HomeAvatar(name: model.isConfigured ? model.accountLabel : "?")
         VStack(alignment: .leading, spacing: 2) {
           Text(model.accountLabel)
-            .font(.subheadline.weight(.semibold))
-          Text(model.isConfigured ? "Authorized with Lichess OAuth" : "Sign in with Lichess to enable play and challenges.")
-            .font(.caption)
-            .foregroundStyle(.secondary)
+            .tactileText(TactileTheme.TypeScale.headline)
+          Text(model.isConfigured ? "Signed in with Lichess" : "Sign in to play and challenge.")
+            .tactileText(TactileTheme.TypeScale.caption)
+            .foregroundStyle(TactileTheme.Colors.ink2(scheme))
         }
-
-        Spacer()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        if model.isConfigured && !typeSize.isAccessibilitySize {
+          signOutKey
+        }
       }
-
-      VStack(alignment: .leading, spacing: 8) {
-        RequirementRow(text: "Authorization code flow with PKCE")
-        RequirementRow(text: "Scopes: board play and challenges")
-        RequirementRow(text: "No engine assistance or move suggestions")
-        RequirementRow(text: "Rapid seeks only")
-      }
-
-      if let authError = model.authError {
-        Text(authError)
-          .font(.caption)
-          .foregroundStyle(.red)
-      }
-
       if model.isConfigured {
-        HStack(spacing: 10) {
-          Button("Check Stream", systemImage: "antenna.radiowaves.left.and.right") {
-            model.refreshMockStream()
-          }
-          .buttonStyle(.borderedProminent)
-
-          Button("Sign Out", systemImage: "rectangle.portrait.and.arrow.right") {
-            Task {
-              await model.signOut()
-            }
-          }
-          .buttonStyle(.bordered)
-        }
+        if typeSize.isAccessibilitySize { signOutKey }
       } else {
-        Button("Sign In with Lichess", systemImage: model.isAuthenticating ? "hourglass" : "person.crop.circle.badge.plus") {
-          Task {
-            await model.signIn()
-          }
+        Button(model.isAuthenticating ? "Signing in…" : "Sign in with Lichess") {
+          Task { await model.signIn() }
         }
-        .buttonStyle(.borderedProminent)
+        .buttonStyle(TactileKeyStyle(variant: .primary))
         .disabled(model.isAuthenticating)
       }
+    }
+    .padding(TactileTheme.Space.s4)
+    .tactileWell()
+  }
 
-      Divider()
+  private var signOutKey: some View {
+    Button("Sign out") { confirmsSignOut = true }
+      .buttonStyle(TactileKeyStyle(size: .small))
+  }
 
-      VStack(alignment: .leading, spacing: 10) {
-        Text("Testing")
-          .font(.headline)
+  private var appearance: some View {
+    let layout = typeSize.isAccessibilitySize
+      ? AnyLayout(VStackLayout(alignment: .leading, spacing: TactileTheme.Space.s2))
+      : AnyLayout(HStackLayout(spacing: TactileTheme.Space.s3))
 
-        Toggle("Developer tools (internal testing)", isOn: $devToolsEnabled)
-
-        if DevFlags.isEnabled {
-          NavigationLink("Bot Match Test", destination: BotMatchTestView(model: model))
-          NavigationLink("Rules Lab", destination: ChessRulesLabView())
-
-          Text("Use bots for live stream and move submission checks. Use Rules Lab for deterministic legality checks like castling, check response, en passant, and promotion.")
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-        } else {
-          Text("Internal testing views are hidden.")
-            .font(.caption)
-            .foregroundStyle(.secondary)
-        }
-      }
-
-      Divider()
-
-      ViewThatFits(in: .horizontal) {
-        HStack(alignment: .top, spacing: 16) {
-          customizationControls
-          boardPreview
-        }
-
-        VStack(alignment: .leading, spacing: 14) {
-          boardPreview
-            .frame(maxWidth: .infinity, alignment: .center)
-          customizationControls
-        }
+    return layout {
+      Text("Appearance")
+        .tactileText(TactileTheme.TypeScale.body)
+        .frame(maxWidth: .infinity, alignment: .leading)
+      TactileSegmented(
+        options: AppearanceMode.allCases,
+        selection: Binding(
+          get: { AppearanceMode(rawValue: appearanceModeRaw) ?? .system },
+          set: { appearanceModeRaw = $0.rawValue }),
+        optionName: { "\($0.title) appearance" }
+      ) { mode in
+        Text(mode == .system ? "Auto" : mode.title)
+          .tactileText(TactileTheme.TypeScale.labelSmall)
+          .fixedSize()
       }
     }
-    .padding(14)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 14))
-  }
-
-  private var customizationControls: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Text("Board")
-        .font(.headline)
-
-      Picker("Appearance", selection: $appearanceModeRaw) {
-        ForEach(AppearanceMode.allCases) { mode in
-          Text(mode.title).tag(mode.rawValue)
-        }
-      }
-      .pickerStyle(.segmented)
-
-      Picker("Board", selection: $boardStyleRawValue) {
-        ForEach(BoardStyle.allCases) { style in
-          Text(style.title).tag(style.rawValue)
-        }
-      }
-      .pickerStyle(.segmented)
-
-      Picker("Pieces", selection: $pieceThemeRawValue) {
-        ForEach(PieceTheme.allCases) { theme in
-          Text(theme.title).tag(theme.rawValue)
-        }
-      }
-      .pickerStyle(.menu)
-
-      Toggle("Sounds", isOn: $soundEnabled)
-      Toggle("Auto-promote to queen", isOn: $autoPromoteToQueen)
-    }
-    .frame(minWidth: 230, maxWidth: .infinity, alignment: .leading)
-  }
-
-  private var boardPreview: some View {
-    ChessBoardPreviewView()
-      .frame(width: 178)
-  }
-}
-
-private struct RequirementRow: View {
-  var text: String
-
-  var body: some View {
-    Label(text, systemImage: "checkmark.seal")
-      .font(.subheadline)
-      .foregroundStyle(.secondary)
+    .padding(.vertical, TactileTheme.Space.s2)
+    .frame(minHeight: 52)
   }
 }

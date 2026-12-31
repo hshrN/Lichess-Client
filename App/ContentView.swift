@@ -60,12 +60,7 @@ struct ContentView: View {
       }
       .sheet(isPresented: $showingSettings) {
         NavigationStack {
-          ScrollView {
-            ConnectionSettingsView(model: model)
-              .padding()
-          }
-          .background(Color(.systemGroupedBackground))
-            .navigationTitle("Lichess Account")
+          ConnectionSettingsView(model: model)
             .toolbar {
               ToolbarItem(placement: .topBarTrailing) {
                 Button("Done") {

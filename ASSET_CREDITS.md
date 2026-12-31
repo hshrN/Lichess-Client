@@ -103,6 +103,8 @@ THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## Sound Effects
 
+The MP3 files listed below are not currently in the repository, so the app plays iOS system sounds and shows no sound credits.
+
 ### Move
 
 - Name: Piece Placement
