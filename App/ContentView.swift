@@ -2,9 +2,16 @@ import SwiftUI
 
 struct ContentView: View {
   @AppStorage("appearanceMode") private var appearanceModeRaw = AppearanceMode.system.rawValue
-  @State private var model = LichessClientModel()
+  @State private var model: LichessClientModel
   @State private var showingSettings = false
   @State private var showingOpenInvite = false
+  @State private var showingFriends = false
+  @State private var inviteAfterFriends = false
+
+  /// Tests pass a model holding local sample data; the app uses the default.
+  init(model: LichessClientModel? = nil) {
+    _model = State(initialValue: model ?? LichessClientModel())
+  }
 
   var body: some View {
     NavigationStack {
@@ -16,26 +23,18 @@ struct ContentView: View {
             showingSettings = true
           }
         } else {
-          ScrollView {
-            VStack(spacing: 18) {
-              RapidHomeView(model: model) {
-                showingSettings = true
-              }
-              if model.isConfigured {
-                Button(model.openInvite == nil ? "Create an invite link" : "Manage invite link") {
-                  showingOpenInvite = true
-                }
-                .buttonStyle(.bordered)
-              }
-            }
-            .frame(maxWidth: .infinity)
-            .padding()
+          RapidHomeView(model: model) {
+            showingSettings = true
+          } showInvite: {
+            showingOpenInvite = true
+          } showFriends: {
+            showingFriends = true
           }
-          .background(Color(.systemGroupedBackground))
         }
       }
       .navigationTitle("Rapid")
-      .toolbar(model.isConfigured || model.isInGame ? .automatic : .hidden, for: .navigationBar)
+      // Welcome and Home carry their own headers.
+      .toolbar(model.isInGame ? .automatic : .hidden, for: .navigationBar)
       .toolbar {
         if model.isInGame {
           ToolbarItem(placement: .topBarLeading) {
@@ -62,6 +61,18 @@ struct ContentView: View {
       .sheet(isPresented: $showingOpenInvite) {
         OpenChallengeInviteView(model: model)
       }
+      .sheet(isPresented: $showingFriends, onDismiss: {
+        // The invite sheet opens once this one has closed.
+        if inviteAfterFriends {
+          inviteAfterFriends = false
+          showingOpenInvite = true
+        }
+      }) {
+        FriendsView(model: model) {
+          inviteAfterFriends = true
+          showingFriends = false
+        }
+      }
       .sheet(isPresented: $showingSettings) {
         NavigationStack {
           ScrollView {
@@ -83,6 +94,8 @@ struct ContentView: View {
         if model.isInGame {
           showingSettings = false
           showingOpenInvite = false
+          showingFriends = false
+          inviteAfterFriends = false
         }
       }
       .preferredColorScheme(preferredColorScheme)
