@@ -63,22 +63,26 @@ enum GameState {
     return marker?.title == "Game stream reconnecting"
   }
 
-  /// The winner is only known for checkmate, from the position itself.
+  /// Names a winner only when Lichess sent one, or the board shows checkmate.
   static func result(
-    status: String, boardState: Board.State, myColor: Piece.Color, opponent: String
+    status: String, winner: Piece.Color? = nil, boardState: Board.State, myColor: Piece.Color, opponent: String
   ) -> (title: String, detail: String) {
+    var winner = winner
+    if winner == nil, status == "mate", case .checkmate(let loser) = boardState { winner = loser.opposite }
+    let outcome = winner.map { $0 == myColor ? "You won" : "\(opponent) won" }
+    let loser = winner.map { $0 == myColor ? opponent : "You" }
+    let title = outcome ?? "Game over"
     switch status {
-    case "mate":
-      guard case .checkmate(let loser) = boardState else { return ("Game over", "Checkmate") }
-      return (loser == myColor ? "\(opponent) won" : "You won", "Checkmate")
+    case "mate": return (title, "Checkmate")
     case "draw": return ("Draw", "The game was drawn")
     case "stalemate": return ("Draw", "Stalemate")
-    case "resign": return ("Game over", "A player resigned")
-    case "outoftime": return ("Game over", "Time ran out")
-    case "timeout": return ("Game over", "A player left the game")
+    case "insufficientMaterialClaim": return ("Draw", "Insufficient material")
+    case "resign": return (title, "\(loser ?? "A player") resigned")
+    case "outoftime": return (title, loser.map { "\($0) ran out of time" } ?? "Time ran out")
+    case "timeout": return (title, "\(loser ?? "A player") left the game")
     case "aborted": return ("Game aborted", "No result")
-    case "noStart": return ("Game over", "The game never started")
-    default: return ("Game over", "Finished on Lichess")
+    case "noStart": return (title, loser.map { "\($0) never made a move" } ?? "The game never started")
+    default: return (title, "Finished on Lichess")
     }
   }
 

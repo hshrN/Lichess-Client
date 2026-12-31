@@ -9,6 +9,12 @@ final class LichessClientModel {
     case bot
   }
 
+  struct GameOffer: Hashable {
+    enum Kind: CaseIterable { case draw, takeback }
+    var kind: Kind
+    var color: Piece.Color
+  }
+
   struct PendingPromotion {
     var start: Square
     var end: Square
@@ -91,6 +97,11 @@ final class LichessClientModel {
   var canClaimDraw = false
   var pendingPromotion: PendingPromotion?
   private var activeInitialFEN: String?
+  /// The winner Lichess reported for the game on screen.
+  private(set) var winner: Piece.Color?
+  private var offers: Set<GameOffer> = []
+  /// Changes on sign-out, so replies to earlier requests are dropped.
+  private var signOutCount = 0
   private var pendingSubmittedMove: String?
   /// Display only; see `GameClockSnapshot`.
   private(set) var clockSnapshot: GameClockSnapshot?
@@ -215,28 +226,20 @@ final class LichessClientModel {
     }
   }
 
+  /// Forgets the account and everything on screen before revoking, so nothing stays usable
+  /// while Lichess answers. A running game is left as it is on Lichess.
   func signOut() async {
-    clearOpenInvite()
+    let token = accessToken
     sessionGeneration = UUID()
-    followConsent.requireExplicitSignIn()
+    let generation = sessionGeneration
+    signOutCount += 1
+    followConsent = FollowConsent()
     following = []
     authError = nil
-    let token = accessToken
-
-    do {
-      if !token.isEmpty {
-        try await LichessOAuth.revoke(token: token)
-      }
-    } catch {
-      authError = error.localizedDescription
-    }
-
     accessToken = ""
-    clearClock()
-    clearOpenInvite()
-    followConsent = FollowConsent()
     accountUsername = ""
     LichessAuthStore.clearSession()
+    clearOpenInvite()
     seekTask?.cancel()
     seekTask = nil
     seekTimeoutTask?.cancel()
@@ -244,23 +247,26 @@ final class LichessClientModel {
     eventStreamTask?.cancel()
     eventStreamTask = nil
     eventStreamRunID = UUID()
-    gameStreamTask?.cancel()
-    gameStreamTask = nil
-    gameStreamRunID = UUID()
+    returnHome()
+    activeGame = .sample
+    board = Board()
+    challenges = []
+    draftMessage = ""
+    isSubmittingMove = false
+    isSubmittingGameAction = false
+    isSubmittingChallengeAction = false
+    isSendingChat = false
     streamState = .disconnected
-    isSearching = false
-    isSendingDirectChallenge = false
-    isCancellingDirectChallenge = false
-    directChallengeTimeoutTask?.cancel()
-    directChallengeTimeoutTask = nil
-    pendingDirectChallengeOpponent = nil
-    pendingDirectChallengeLabel = nil
-    pendingDirectChallengeKind = nil
-    pendingDirectChallengeID = nil
-    events.insert(
-      LichessEvent(title: "Signed out", detail: "Lichess authorization removed.", systemImage: "person.crop.circle.badge.xmark"),
-      at: 0
-    )
+    events = [
+      LichessEvent(title: "Signed out", detail: "Lichess authorization removed.", systemImage: "person.crop.circle.badge.xmark")
+    ]
+
+    guard !token.isEmpty else { return }
+    do {
+      try await LichessOAuth.revoke(token: token)
+    } catch {
+      if generation == sessionGeneration { authError = error.localizedDescription }
+    }
   }
 
   func refreshMockStream() {
@@ -318,7 +324,7 @@ final class LichessClientModel {
       guard let self else { return }
       do {
         let (bytes, response) = try await URLSession.shared.bytes(for: request)
-        guard let http = response as? HTTPURLResponse else { return }
+        guard !Task.isCancelled, let http = response as? HTTPURLResponse else { return }
         if !(200..<300).contains(http.statusCode) {
           await self.handleSeekFailure(message: "Seek failed with status \(http.statusCode).")
           return
@@ -334,6 +340,8 @@ final class LichessClientModel {
       } catch is CancellationError {
         return
       } catch {
+        // A cancelled URLSession request throws `URLError`, not `CancellationError`.
+        guard !Task.isCancelled else { return }
         let message = if let urlError = error as? URLError {
           urlError.localizedDescription
         } else {
@@ -607,6 +615,7 @@ final class LichessClientModel {
     hasLoadedGameState = true
     activeGame.status = "started"
     isBoardFlipped = false
+    clearVerdict()
     clearClock()
   }
 
@@ -633,6 +642,7 @@ final class LichessClientModel {
     pendingSubmittedMove = nil
     isBoardFlipped = false
     pendingPromotion = nil
+    clearVerdict()
     clearClock()
   }
 
@@ -775,15 +785,20 @@ final class LichessClientModel {
       at: 0
     )
 
+    let session = signOutCount
+    let request = api.moveRequest(gameId: activeGame.id, move: move)
+    let gameID = activeGame.id
     Task { [weak self] in
       guard let self else { return }
       do {
-        _ = try await self.apiClient.data(for: self.api.moveRequest(gameId: self.activeGame.id, move: move))
+        _ = try await self.apiClient.data(for: request)
+        guard session == self.signOutCount, gameID == self.activeGame.id else { return }
         await MainActor.run {
           self.applyConfirmedLocalMove(move)
           self.isSubmittingMove = false
         }
       } catch {
+        guard session == self.signOutCount else { return }
         await self.recordEvent(title: "Move failed", detail: error.localizedDescription, icon: "exclamationmark.triangle")
         await MainActor.run {
           self.isSubmittingMove = false
@@ -838,15 +853,19 @@ final class LichessClientModel {
     isSendingChat = true
     let room = selectedRoom
     draftMessage = ""
+    let session = signOutCount
+    let request = api.chatRequest(gameId: activeGame.id, room: room, text: text)
     Task { [weak self] in
       guard let self else { return }
       do {
-        _ = try await self.apiClient.data(for: self.api.chatRequest(gameId: self.activeGame.id, room: room, text: text))
+        _ = try await self.apiClient.data(for: request)
+        guard session == self.signOutCount else { return }
         await self.recordEvent(title: "Chat sent", detail: text, icon: "paperplane")
         await MainActor.run {
           self.isSendingChat = false
         }
       } catch {
+        guard session == self.signOutCount else { return }
         await self.recordEvent(title: "Chat failed", detail: error.localizedDescription, icon: "exclamationmark.triangle")
         await MainActor.run {
           self.draftMessage = text
@@ -882,6 +901,56 @@ final class LichessClientModel {
 
   func berserk() {
     submitGameAction(title: "Berserk", icon: "bolt", request: api.berserkRequest(gameId: activeGame.id))
+  }
+
+  // MARK: Offers
+
+  /// The opponent's offers in the latest server state of a running game.
+  var incomingOffers: [GameOffer.Kind] { pendingOffers(mine: false) }
+  var outgoingOffers: [GameOffer.Kind] { pendingOffers(mine: true) }
+
+  private func pendingOffers(mine: Bool) -> [GameOffer.Kind] {
+    guard activeGame.status == "started" else { return [] }
+    let color: Piece.Color = (activeGame.myColor.lowercased() == "white") == mine ? .white : .black
+    return GameOffer.Kind.allCases.filter { offers.contains(GameOffer(kind: $0, color: color)) }
+  }
+
+  /// Accepts or declines an offer the server is currently showing. Never sent on its own.
+  func answerOffer(_ kind: GameOffer.Kind, accept: Bool) {
+    // With nothing pending, `yes` would make a new offer instead.
+    guard incomingOffers.contains(kind) else { return }
+    let request = switch kind {
+    case .draw: api.drawRequest(gameId: activeGame.id, accept: accept)
+    case .takeback: api.takebackRequest(gameId: activeGame.id, accept: accept)
+    }
+    let name = kind == .draw ? "draw" : "takeback"
+    let color: Piece.Color = activeGame.myColor.lowercased() == "white" ? .black : .white
+    submitGameAction(
+      title: "\(accept ? "Accept" : "Decline") \(name)", icon: accept ? "checkmark" : "xmark", request: request
+    ) { [weak self] in
+      // A decline may not be followed by a new state, so the accepted reply clears it.
+      self?.offers.remove(GameOffer(kind: kind, color: color))
+    }
+  }
+
+  private func updateVerdict(_ state: GameStateEvent) {
+    winner = switch state.winner {
+    case "white": .white
+    case "black": .black
+    default: nil
+    }
+    let flags: [(Bool?, GameOffer)] = [
+      (state.wdraw, GameOffer(kind: .draw, color: .white)),
+      (state.bdraw, GameOffer(kind: .draw, color: .black)),
+      (state.wtakeback, GameOffer(kind: .takeback, color: .white)),
+      (state.btakeback, GameOffer(kind: .takeback, color: .black)),
+    ]
+    offers = Set(flags.filter { $0.0 == true }.map(\.1))
+  }
+
+  private func clearVerdict() {
+    winner = nil
+    offers = []
   }
 
   private func updateChallenge(_ challenge: LichessChallenge, status: ChallengeStatus) {
@@ -991,7 +1060,7 @@ final class LichessClientModel {
       activeGame = LichessGame(
         id: event.game.gameId,
         opponent: event.game.opponent.username ?? event.game.opponent.id ?? "Opponent",
-        opponentRating: event.game.opponent.rating ?? 1500,
+        opponentRating: event.game.opponent.rating,
         myColor: event.game.color.capitalized,
         speed: event.game.speed.capitalized,
         status: event.game.status?.name ?? "started",
@@ -1010,6 +1079,7 @@ final class LichessClientModel {
       canClaimVictory = false
       canClaimDraw = false
       pendingPromotion = nil
+      clearVerdict()
       clearClock()
       startGameStream(gameID: event.game.gameId)
       events.insert(
@@ -1061,7 +1131,9 @@ final class LichessClientModel {
     case "gameFinish":
       guard let event = try? JSONDecoder().decode(GameFinishEvent.self, from: data) else { return }
       if activeGame.id == event.game.gameId {
-        activeGame.status = "finished"
+        // The game stream may already have said how it ended.
+        if !GameState.isOver(activeGame.status) { activeGame.status = "finished" }
+        offers = []
         holdClock()
       }
       events.insert(
@@ -1088,6 +1160,7 @@ final class LichessClientModel {
       return
     }
 
+    let session = signOutCount
     isSendingDirectChallenge = true
     pendingDirectChallengeID = nil
     pendingDirectChallengeOpponent = username
@@ -1097,6 +1170,7 @@ final class LichessClientModel {
     do {
       let data = try await apiClient.data(for: api.challengeRequest(username: username, preset: preset))
       let challengeID = try JSONDecoder().decode(ChallengeCreateResponse.self, from: data).challenge.id
+      guard session == signOutCount else { return }
       pendingDirectChallengeID = challengeID
       challenges.removeAll { $0.id == challengeID }
       challenges.insert(
@@ -1117,6 +1191,7 @@ final class LichessClientModel {
         at: 0
       )
     } catch {
+      guard session == signOutCount else { return }
       clearPendingDirectChallenge()
       events.insert(
         LichessEvent(title: "Challenge failed", detail: error.localizedDescription, systemImage: "exclamationmark.triangle"),
@@ -1132,11 +1207,13 @@ final class LichessClientModel {
       return
     }
 
+    let session = signOutCount
     isCancellingDirectChallenge = true
     defer { isCancellingDirectChallenge = false }
 
     do {
       _ = try await apiClient.data(for: api.cancelChallengeRequest(challengeId: challengeID))
+      guard session == signOutCount else { return }
       updateChallengeStatus(id: challengeID, status: .canceled)
       let detail = pendingDirectChallengeLabel ?? challengeID
       clearPendingDirectChallenge()
@@ -1145,6 +1222,7 @@ final class LichessClientModel {
         at: 0
       )
     } catch {
+      guard session == signOutCount else { return }
       events.insert(
         LichessEvent(title: "Challenge cancel failed", detail: error.localizedDescription, systemImage: "exclamationmark.triangle"),
         at: 0
@@ -1245,6 +1323,7 @@ final class LichessClientModel {
 
   private func startGameStream(gameID: String) {
     gameStreamTask?.cancel()
+    offers = []
     holdClock()
     gameStreamRunID = UUID()
     let runID = gameStreamRunID
@@ -1307,6 +1386,7 @@ final class LichessClientModel {
 
       // No time passes on screen until a fresh `gameFull` says where the clocks stand.
       holdClock()
+      offers = []
 
       if !reconnectEventRecorded {
         recordEvent(title: "Game stream reconnecting", detail: disconnectDetail, icon: "arrow.triangle.2.circlepath")
@@ -1334,13 +1414,14 @@ final class LichessClientModel {
       let opponentPlayer = meIsWhite ? event.black : event.white
 
       activeGame.id = event.id
-      activeGame.opponent = opponentPlayer.name
-      activeGame.opponentRating = opponentPlayer.rating ?? activeGame.opponentRating
+      activeGame.opponent = opponentPlayer.displayName
+      activeGame.opponentRating = opponentPlayer.rating
       activeGame.speed = gameSpeedLabel(speed: event.speed, clock: event.clock, daysPerTurn: event.daysPerTurn)
       activeGame.status = event.state.status
       activeInitialFEN = event.initialFen
       clockControl = event.daysPerTurn != nil ? .correspondence : event.clock != nil ? .realtime : .untimed
       updateBoardState(initialFEN: event.initialFen, movesString: event.state.moves)
+      updateVerdict(event.state)
       updateClockState(
         state: event.state,
         meIsWhite: meIsWhite,
@@ -1357,6 +1438,7 @@ final class LichessClientModel {
       let previousStatus = activeGame.status
       activeGame.status = event.status
       updateBoardState(initialFEN: activeInitialFEN, movesString: event.moves)
+      updateVerdict(event)
       updateClockState(state: event, meIsWhite: meIsWhite, fallbackInitial: 0)
       if event.status != "started" {
         pendingPromotion = nil
@@ -1464,8 +1546,10 @@ final class LichessClientModel {
       return "Correspondence \(daysPerTurn)d"
     }
     if let clock {
-      let minutes = clock.initial / 60000
-      return "\(speed.capitalized) \(minutes)+\(clock.increment)"
+      // Both arrive in milliseconds; the usual notation is minutes plus seconds.
+      let minutes = String(format: "%g", Double(clock.initial) / 60_000)
+      let seconds = String(format: "%g", Double(clock.increment) / 1_000)
+      return "\(speed.capitalized) \(minutes)+\(seconds)"
     }
     return speed.capitalized
   }
@@ -1503,7 +1587,9 @@ final class LichessClientModel {
     BoardSquare(file: square.file.number - 1, rank: square.rank.value - 1)
   }
 
-  private func submitGameAction(title: String, icon: String, request: URLRequest) {
+  private func submitGameAction(
+    title: String, icon: String, request: URLRequest, onSuccess: @escaping @MainActor () -> Void = {}
+  ) {
     guard !activeGame.id.isEmpty, !isSubmittingGameAction else {
       return
     }
@@ -1514,18 +1600,23 @@ final class LichessClientModel {
       at: 0
     )
 
+    let session = signOutCount
+    let gameID = activeGame.id
     Task { [weak self] in
       guard let self else { return }
       defer {
         Task { @MainActor in
-          self.isSubmittingGameAction = false
+          if session == self.signOutCount { self.isSubmittingGameAction = false }
         }
       }
 
       do {
         _ = try await self.apiClient.data(for: request)
+        guard session == self.signOutCount else { return }
+        if gameID == self.activeGame.id { onSuccess() }
         await self.recordEvent(title: "\(title) sent", detail: activeGame.id, icon: icon)
       } catch {
+        guard session == self.signOutCount else { return }
         await self.recordEvent(title: "\(title) failed", detail: error.localizedDescription, icon: "exclamationmark.triangle")
       }
     }
@@ -1556,21 +1647,24 @@ final class LichessClientModel {
       at: 0
     )
 
+    let session = signOutCount
     Task { [weak self] in
       guard let self else { return }
       defer {
         Task { @MainActor in
-          self.isSubmittingChallengeAction = false
+          if session == self.signOutCount { self.isSubmittingChallengeAction = false }
         }
       }
 
       do {
         _ = try await self.apiClient.data(for: request)
+        guard session == self.signOutCount else { return }
         await MainActor.run {
           self.updateChallenge(challenge, status: status)
         }
         await self.recordEvent(title: title, detail: challenge.opponent, icon: icon)
       } catch {
+        guard session == self.signOutCount else { return }
         await self.recordEvent(title: "Challenge response failed", detail: error.localizedDescription, icon: "exclamationmark.triangle")
       }
     }

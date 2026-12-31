@@ -207,6 +207,14 @@ struct LiveBoardView: View {
       if let message = model.opponentPresenceMessage, !isOver {
         presenceCard(message)
       }
+      if !isOver, !isReconnecting {
+        ForEach(model.incomingOffers, id: \.self) { offerCard($0) }
+        ForEach(model.outgoingOffers, id: \.self) { kind in
+          Text(kind == .draw ? "You offered a draw." : "You asked for a takeback.")
+            .tactileText(TactileTheme.TypeScale.caption)
+            .foregroundStyle(TactileTheme.Colors.ink2(scheme))
+        }
+      }
       if isOver {
         resultView
       } else if !canClaim {
@@ -306,9 +314,33 @@ struct LiveBoardView: View {
     .tactileWell()
   }
 
+  private func offerCard(_ kind: LichessClientModel.GameOffer.Kind) -> some View {
+    let title = kind == .draw ? "\(game.opponent) offers a draw" : "\(game.opponent) asks for a takeback"
+    let name = kind == .draw ? "draw offer" : "takeback request"
+    return VStack(alignment: .leading, spacing: TactileTheme.Space.s3) {
+      Text(title)
+        .tactileText(TactileTheme.TypeScale.headline)
+        .foregroundStyle(TactileTheme.Colors.ink(scheme))
+      HStack(spacing: TactileTheme.Space.s3) {
+        Button("Decline") { model.answerOffer(kind, accept: false) }
+          .buttonStyle(TactileKeyStyle())
+          .accessibilityLabel("Decline \(name)")
+        Button("Accept") { model.answerOffer(kind, accept: true) }
+          .buttonStyle(TactileKeyStyle(variant: .primary))
+          .accessibilityLabel("Accept \(name)")
+      }
+      .disabled(model.isSubmittingGameAction)
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .padding(TactileTheme.Space.s4)
+    .tactileWell()
+    .onAppear { AccessibilityNotification.Announcement(title).post() }
+  }
+
   private var resultView: some View {
     let result = GameState.result(
-      status: game.status, boardState: model.board.state, myColor: myColor, opponent: game.opponent)
+      status: game.status, winner: model.winner, boardState: model.board.state, myColor: myColor,
+      opponent: game.opponent)
 
     return VStack(alignment: .leading, spacing: TactileTheme.Space.s3) {
       VStack(alignment: .leading, spacing: 2) {

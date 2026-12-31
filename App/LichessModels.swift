@@ -149,7 +149,8 @@ struct LichessFollowedPlayer: Identifiable {
 struct LichessGame {
   var id: String
   var opponent: String
-  var opponentRating: Int
+  /// `nil` when Lichess gave none.
+  var opponentRating: Int?
   var myColor: String
   var speed: String
   var status: String
@@ -183,7 +184,7 @@ struct LichessGame {
   init(
     id: String,
     opponent: String,
-    opponentRating: Int,
+    opponentRating: Int?,
     myColor: String,
     speed: String,
     status: String,

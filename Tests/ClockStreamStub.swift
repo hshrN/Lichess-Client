@@ -60,7 +60,8 @@ final class ClockStreamStub: URLProtocol, @unchecked Sendable {
       Self.opened[path, default: 0] += 1
       return Self.opening[path] ?? []
     }
-    guard request.httpMethod != "POST" else { return }
+    // Writes, including the token revoke, wait for the test to answer them.
+    guard request.httpMethod != "POST", request.httpMethod != "DELETE" else { return }
     respond(200)
     // A blank line first, as Lichess's keep-alive does.
     client?.urlProtocol(self, didLoad: Data(("\n" + lines.map { $0 + "\n" }.joined()).utf8))
@@ -87,8 +88,9 @@ enum ClockLines {
   static func full(
     _ moves: String = "e2e4 e7e5", white: Int? = 600_000, black: Int? = 600_000,
     control: String = #""speed":"rapid","clock":{"initial":600000,"increment":5000}"#,
-    fen: String = "startpos", status: String = "started", id: String = "g1"
+    fen: String = "startpos", status: String = "started", id: String = "g1",
+    blackPlayer: String = #"{"name":"kestrel","rating":1650}"#
   ) -> String {
-    #"{"type":"gameFull","id":"\#(id)","initialFen":"\#(fen)",\#(control),"white":{"name":"maple_knight","rating":1702},"black":{"name":"kestrel","rating":1650},"state":\#(state(moves, white: white, black: black, status: status))}"#
+    #"{"type":"gameFull","id":"\#(id)","initialFen":"\#(fen)",\#(control),"white":{"name":"maple_knight","rating":1702},"black":\#(blackPlayer),"state":\#(state(moves, white: white, black: black, status: status))}"#
   }
 }

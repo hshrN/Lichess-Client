@@ -38,9 +38,13 @@ struct GameFullEvent: Decodable {
   var state: GameStateEvent
 }
 
+/// Lichess omits the name for its AI and for anonymous players.
 struct GamePlayer: Decodable {
-  var name: String
+  var name: String?
   var rating: Int?
+  var aiLevel: Int?
+
+  var displayName: String { name ?? aiLevel.map { "Lichess AI level \($0)" } ?? "Anonymous" }
 }
 
 struct GameClock: Decodable {
@@ -54,6 +58,13 @@ struct GameStateEvent: Decodable {
   var wtime: Int?
   var btime: Int?
   var status: String
+  /// `white` or `black`, only when the game has a winner.
+  var winner: String?
+  // Pending offers. Lichess leaves a flag out when there is none.
+  var wdraw: Bool?
+  var bdraw: Bool?
+  var wtakeback: Bool?
+  var btakeback: Bool?
 }
 
 struct ChatLineEvent: Decodable {
