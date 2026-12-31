@@ -30,6 +30,25 @@ enum GameState {
     Duration.seconds(seconds).formatted(.units(allowed: [.days, .hours, .minutes, .seconds], width: .wide))
   }
 
+  /// What VoiceOver reads for a clock. A counting clock is called an estimate.
+  static func clockValue(seconds: Int?, isRunning: Bool, isStale: Bool, isToMove: Bool, urgency: Urgency) -> String {
+    guard let seconds else { return "Not available" }
+    let time = spokenClock(seconds)
+    let value: String
+    if isStale {
+      value = "\(time) at the last update, stopped updating"
+    } else if isRunning {
+      value = "About \(time), estimated, running"
+    } else {
+      value = "\(time) at the last update, \(isToMove ? "not counting down" : "waiting")"
+    }
+    switch urgency {
+    case .normal: return value
+    case .low: return value + ", low"
+    case .critical: return value + ", critically low"
+    }
+  }
+
   static func urgency(seconds: Int, speed: String) -> Urgency {
     if speed.hasPrefix("Correspondence") { return .normal }
     if seconds <= 20 { return .critical }

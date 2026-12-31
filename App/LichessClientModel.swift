@@ -92,6 +92,11 @@ final class LichessClientModel {
   var pendingPromotion: PendingPromotion?
   private var activeInitialFEN: String?
   private var pendingSubmittedMove: String?
+  /// Display only; see `GameClockSnapshot`.
+  private(set) var clockSnapshot: GameClockSnapshot?
+  private var clockControl: GameClockSnapshot.Control?
+  private var isBoardComplete = false
+  private let monotonicNow: @MainActor () -> ContinuousClock.Instant
   private var eventStreamTask: Task<Void, Never>?
   private var seekTask: Task<Void, Never>?
   private var gameStreamTask: Task<Void, Never>?
@@ -105,8 +110,10 @@ final class LichessClientModel {
   init(
     apiClient: LichessAPIClient = LichessAPIClient(),
     restoreSession: Bool = true,
-    authorize: @escaping @MainActor (Bool) async throws -> LichessOAuthSession = { try await LichessOAuth.signIn(includePuzzleScope: $0) }
+    authorize: @escaping @MainActor (Bool) async throws -> LichessOAuthSession = { try await LichessOAuth.signIn(includePuzzleScope: $0) },
+    monotonicNow: @escaping @MainActor () -> ContinuousClock.Instant = { ContinuousClock.now }
   ) {
+    self.monotonicNow = monotonicNow
     self.apiClient = apiClient
     self.authorize = authorize
     if restoreSession, let session = LichessAuthStore.loadSession() {
@@ -225,6 +232,7 @@ final class LichessClientModel {
     }
 
     accessToken = ""
+    clearClock()
     clearOpenInvite()
     followConsent = FollowConsent()
     accountUsername = ""
@@ -599,6 +607,7 @@ final class LichessClientModel {
     hasLoadedGameState = true
     activeGame.status = "started"
     isBoardFlipped = false
+    clearClock()
   }
 
   func returnHome() {
@@ -624,6 +633,7 @@ final class LichessClientModel {
     pendingSubmittedMove = nil
     isBoardFlipped = false
     pendingPromotion = nil
+    clearClock()
   }
 
   func flipBoard() {
@@ -1000,6 +1010,7 @@ final class LichessClientModel {
       canClaimVictory = false
       canClaimDraw = false
       pendingPromotion = nil
+      clearClock()
       startGameStream(gameID: event.game.gameId)
       events.insert(
         LichessEvent(title: "Game started", detail: "\((event.game.opponent.username ?? event.game.opponent.id) ?? "Opponent") • \(event.game.speed.capitalized)", systemImage: "play.circle"),
@@ -1051,6 +1062,7 @@ final class LichessClientModel {
       guard let event = try? JSONDecoder().decode(GameFinishEvent.self, from: data) else { return }
       if activeGame.id == event.game.gameId {
         activeGame.status = "finished"
+        holdClock()
       }
       events.insert(
         LichessEvent(title: "Game finished", detail: event.game.gameId, systemImage: "flag.checkered"),
@@ -1233,6 +1245,7 @@ final class LichessClientModel {
 
   private func startGameStream(gameID: String) {
     gameStreamTask?.cancel()
+    holdClock()
     gameStreamRunID = UUID()
     let runID = gameStreamRunID
     gameStreamTask = Task { [weak self] in
@@ -1292,6 +1305,9 @@ final class LichessClientModel {
         return
       }
 
+      // No time passes on screen until a fresh `gameFull` says where the clocks stand.
+      holdClock()
+
       if !reconnectEventRecorded {
         recordEvent(title: "Game stream reconnecting", detail: disconnectDetail, icon: "arrow.triangle.2.circlepath")
         reconnectEventRecorded = true
@@ -1323,6 +1339,7 @@ final class LichessClientModel {
       activeGame.speed = gameSpeedLabel(speed: event.speed, clock: event.clock, daysPerTurn: event.daysPerTurn)
       activeGame.status = event.state.status
       activeInitialFEN = event.initialFen
+      clockControl = event.daysPerTurn != nil ? .correspondence : event.clock != nil ? .realtime : .untimed
       updateBoardState(initialFEN: event.initialFen, movesString: event.state.moves)
       updateClockState(
         state: event.state,
@@ -1385,6 +1402,7 @@ final class LichessClientModel {
     let previousMoveCount = activeGame.moves.count
 
     board = result.board
+    isBoardComplete = result.isComplete
     activeGame.moves = result.moves
     activeGame.lastMove = result.lastMove
     activeGame.isMyTurn = board.position.sideToMove == (activeGame.myColor.lowercased() == "white" ? .white : .black)
@@ -1407,6 +1425,38 @@ final class LichessClientModel {
     activeGame.whiteTime = formatMilliseconds(whiteMillis)
     activeGame.blackTime = formatMilliseconds(blackMillis)
     activeGame.isMyTurn = board.position.sideToMove == (meIsWhite ? .white : .black)
+
+    // Every message re-anchors the estimate, even one that repeats the same times.
+    clockSnapshot = clockControl.map {
+      GameClockSnapshot(
+        gameID: activeGame.id, control: $0, state: state,
+        sideToMove: isBoardComplete ? board.position.sideToMove : nil,
+        plies: activeGame.moves.count, receivedAt: monotonicNow())
+    }
+  }
+
+  // MARK: Clock display
+
+  /// `nil` when there is no server snapshot for the game on screen.
+  func clockReading(for color: Piece.Color) -> ClockReading? {
+    guard let clockSnapshot, clockSnapshot.gameID == activeGame.id else { return nil }
+    return ClockReading(
+      seconds: clockSnapshot.millis(for: color, at: monotonicNow()).map { $0 / 1000 },
+      isRunning: clockSnapshot.running == color && clockSnapshot.heldAt == nil,
+      isHeld: clockSnapshot.heldAt != nil)
+  }
+
+  func clockDelayUntilNextChange(for color: Piece.Color) -> Duration? {
+    clockSnapshot?.delayUntilNextChange(for: color, at: monotonicNow())
+  }
+
+  private func holdClock() {
+    clockSnapshot?.hold(at: monotonicNow())
+  }
+
+  private func clearClock() {
+    clockSnapshot = nil
+    clockControl = nil
   }
 
   private func gameSpeedLabel(speed: String, clock: GameClock?, daysPerTurn: Int?) -> String {

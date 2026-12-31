@@ -6,15 +6,19 @@ struct LichessBoardPositionResult {
   var moves: [String]
   var lastMove: String
   var lastAppliedMove: Move?
+  /// Every move was replayed from the starting position Lichess named.
+  var isComplete: Bool
 }
 
 enum LichessBoardPositionBuilder {
   static func build(initialFEN: String?, movesString: String) -> LichessBoardPositionResult {
     let startingPosition: Position
+    var isComplete = true
     if let initialFEN, initialFEN != "startpos", let position = Position(fen: initialFEN) {
       startingPosition = position
     } else {
       startingPosition = .standard
+      isComplete = initialFEN == nil || initialFEN == "startpos"
     }
 
     var board = Board(position: startingPosition)
@@ -22,14 +26,19 @@ enum LichessBoardPositionBuilder {
     var lastAppliedMove: Move?
 
     for move in moves {
-      lastAppliedMove = apply(uciMove: move, to: &board) ?? lastAppliedMove
+      if let applied = apply(uciMove: move, to: &board) {
+        lastAppliedMove = applied
+      } else {
+        isComplete = false
+      }
     }
 
     return LichessBoardPositionResult(
       board: board,
       moves: moves,
       lastMove: moves.last ?? "",
-      lastAppliedMove: lastAppliedMove
+      lastAppliedMove: lastAppliedMove,
+      isComplete: isComplete
     )
   }
 

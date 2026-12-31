@@ -145,28 +145,37 @@ struct LiveBoardView: View {
 
   private var opponentRow: some View {
     playerRow(
-      name: game.opponent, isMe: false, color: myColor.opposite, clock: myColor == .white ? game.blackTime : game.whiteTime,
+      name: game.opponent, isMe: false, color: myColor.opposite,
       isToMove: !game.isMyTurn, note: model.opponentPresenceMessage == nil ? nil : "Left the game")
   }
 
   private var playerRow: some View {
     playerRow(
-      name: model.accountUsername.isEmpty ? "You" : model.accountUsername, isMe: true, color: myColor, clock: myColor == .white ? game.whiteTime : game.blackTime,
+      name: model.accountUsername.isEmpty ? "You" : model.accountUsername, isMe: true, color: myColor,
       isToMove: game.isMyTurn, note: nil)
   }
 
   private func playerRow(
-    name: String, isMe: Bool, color: Piece.Color, clock: String, isToMove: Bool, note: String?
+    name: String, isMe: Bool, color: Piece.Color, isToMove: Bool, note: String?
   ) -> some View {
-    GamePlayerRow(
-      name: name,
-      isMe: isMe,
-      colorName: color == .white ? "White" : "Black",
-      note: note,
-      seconds: model.hasLoadedGameState ? GameState.seconds(in: clock) : nil,
-      speed: game.speed,
-      isToMove: isToMove && !isOver && model.hasLoadedGameState,
-      isStale: isOver || isReconnecting)
+    GameClockTicker(model: model, color: color) {
+      // Without a server snapshot (the local preview) the stored clock stays as it is.
+      let reading = model.clockReading(for: color)
+      let stored = color == .white ? game.whiteTime : game.blackTime
+      let isRunning = reading?.isRunning == true && !isOver && !isReconnecting
+      GamePlayerRow(
+        name: name,
+        isMe: isMe,
+        colorName: color == .white ? "White" : "Black",
+        note: note,
+        seconds: model.hasLoadedGameState ? (reading.map(\.seconds) ?? GameState.seconds(in: stored)) : nil,
+        speed: game.speed,
+        // A running clock is the server's turn, which a move still being sent doesn't change.
+        isToMove: (isRunning || isToMove && model.clockSnapshot?.running == nil) && !isOver
+          && model.hasLoadedGameState,
+        isStale: isOver || isReconnecting || reading?.isHeld == true,
+        isRunning: isRunning)
+    }
   }
 
   private var board: some View {
@@ -375,5 +384,26 @@ struct LiveBoardView: View {
     // It is now my turn exactly when the other side made that move.
     let text = game.isMyTurn ? "\(game.opponent) played \(move). Your move" : "You played \(move)"
     AccessibilityNotification.Announcement(text).post()
+  }
+}
+
+/// Redraws its row when the shown second changes, and only while that clock is counting.
+/// It waits on the monotonic clock and holds no time of its own.
+private struct GameClockTicker<Row: View>: View {
+  var model: LichessClientModel
+  var color: Piece.Color
+  @ViewBuilder var row: () -> Row
+
+  @State private var redraws = 0
+
+  var body: some View {
+    let _ = redraws
+    row()
+      .task(id: model.clockSnapshot) {
+        while let delay = model.clockDelayUntilNextChange(for: color) {
+          do { try await Task.sleep(for: delay) } catch { return }
+          redraws &+= 1
+        }
+      }
   }
 }

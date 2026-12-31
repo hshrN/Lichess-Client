@@ -1,16 +1,17 @@
 import SwiftUI
 
-/// Name, colour and the clock as the server last reported it.
+/// Name, colour and the clock: the server's last report, or an estimate counting from it.
 struct GamePlayerRow: View {
   var name: String
   var isMe: Bool
   var colorName: String
   var note: String?
-  /// `nil` until the live game state has arrived.
+  /// `nil` until the live game state has arrived, or when Lichess gave no time.
   var seconds: Int?
   var speed: String
   var isToMove: Bool
   var isStale: Bool
+  var isRunning = false
 
   @Environment(\.colorScheme) private var scheme
 
@@ -58,13 +59,10 @@ struct GamePlayerRow: View {
       .tactileWell(clockColors.fill, radius: TactileTheme.Radius.clock)
       .opacity(isStale ? 0.55 : 1)
       .accessibilityLabel(isMe ? "Your clock" : "\(name)’s clock")
-      .accessibilityValue(spokenValue)
+      .accessibilityValue(
+        GameState.clockValue(
+          seconds: seconds, isRunning: isRunning, isStale: isStale, isToMove: isToMove, urgency: urgency))
+      .accessibilityAddTraits(isRunning ? .updatesFrequently : [])
   }
 
-  private var spokenValue: String {
-    guard let seconds else { return "Not loaded" }
-    let state = isStale ? "stopped updating" : isToMove ? "running" : "waiting"
-    let warning = urgency == .critical ? ", critically low" : urgency == .low ? ", low" : ""
-    return "\(GameState.spokenClock(seconds)) at the last update, \(state)\(warning)"
-  }
 }
