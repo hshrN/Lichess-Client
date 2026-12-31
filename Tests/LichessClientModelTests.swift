@@ -62,7 +62,8 @@ final class LichessClientModelTests: XCTestCase {
     let originalToken = model.accessToken
     await model.refreshFollowing()
     XCTAssertEqual(model.accountUsername, "me")
-    XCTAssertEqual(model.accessToken, "fixture")
+    XCTAssertEqual(model.accessToken, originalToken)
+    XCTAssertNotEqual(model.accessToken, "other-token")
     XCTAssertEqual(model.followingAccess, .needsSignIn)
   }
 
