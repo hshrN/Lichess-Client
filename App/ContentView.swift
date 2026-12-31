@@ -11,6 +11,10 @@ struct ContentView: View {
       Group {
         if model.isInGame {
           LiveBoardView(model: model)
+        } else if !model.isConfigured {
+          WelcomeView(model: model) {
+            showingSettings = true
+          }
         } else {
           ScrollView {
             VStack(spacing: 18) {
@@ -31,6 +35,7 @@ struct ContentView: View {
         }
       }
       .navigationTitle("Rapid")
+      .toolbar(model.isConfigured || model.isInGame ? .automatic : .hidden, for: .navigationBar)
       .toolbar {
         if model.isInGame {
           ToolbarItem(placement: .topBarLeading) {

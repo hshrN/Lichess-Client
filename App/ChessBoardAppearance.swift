@@ -2,6 +2,7 @@ import ChessKit
 import SwiftUI
 
 enum PieceTheme: String, CaseIterable, Identifiable {
+  case porcelain
   case rhosgfx
   case staunton
   case fantasy
@@ -13,6 +14,7 @@ enum PieceTheme: String, CaseIterable, Identifiable {
 
   var title: String {
     switch self {
+    case .porcelain: "Porcelain"
     case .rhosgfx: "Rhosgfx"
     case .staunton: "Staunton"
     case .fantasy: "Fantasy"
@@ -24,6 +26,7 @@ enum PieceTheme: String, CaseIterable, Identifiable {
 
   var resourceFolder: String {
     switch self {
+    case .porcelain: "Pieces/Porcelain"
     case .rhosgfx: "Pieces/Rhosgfx"
     case .staunton: "Pieces/Staunton"
     case .fantasy: "Pieces/Fantasy"
@@ -35,6 +38,7 @@ enum PieceTheme: String, CaseIterable, Identifiable {
 
   var resourcePrefix: String {
     switch self {
+    case .porcelain: "porcelain_"
     case .rhosgfx: "rhosgfx_"
     case .staunton: "staunton_"
     case .fantasy: "fantasy_"
@@ -61,6 +65,7 @@ enum PieceTheme: String, CaseIterable, Identifiable {
 }
 
 enum BoardStyle: String, CaseIterable, Identifiable {
+  case tactileBlue
   case walnut
   case slate
   case paper
@@ -69,6 +74,7 @@ enum BoardStyle: String, CaseIterable, Identifiable {
 
   var title: String {
     switch self {
+    case .tactileBlue: "Blue"
     case .walnut: "Walnut"
     case .slate: "Slate"
     case .paper: "Paper"
@@ -77,6 +83,7 @@ enum BoardStyle: String, CaseIterable, Identifiable {
 
   var lightSquare: Color {
     switch self {
+    case .tactileBlue: TactileTheme.Board.lightSq.light.color
     case .walnut: Color(red: 0.90, green: 0.84, blue: 0.73)
     case .slate: Color(red: 0.86, green: 0.88, blue: 0.91)
     case .paper: Color(red: 0.95, green: 0.92, blue: 0.84)
@@ -85,6 +92,7 @@ enum BoardStyle: String, CaseIterable, Identifiable {
 
   var darkSquare: Color {
     switch self {
+    case .tactileBlue: TactileTheme.Board.darkSq.light.color
     case .walnut: Color(red: 0.39, green: 0.28, blue: 0.20)
     case .slate: Color(red: 0.40, green: 0.46, blue: 0.54)
     case .paper: Color(red: 0.55, green: 0.47, blue: 0.34)
@@ -93,6 +101,8 @@ enum BoardStyle: String, CaseIterable, Identifiable {
 
   var frameGradient: LinearGradient {
     switch self {
+    case .tactileBlue:
+      LinearGradient(colors: [TactileTheme.Colors.boardEdge.light.color], startPoint: .top, endPoint: .bottom)
     case .walnut:
       LinearGradient(colors: [Color(red: 0.20, green: 0.14, blue: 0.10), Color(red: 0.33, green: 0.24, blue: 0.18)], startPoint: .topLeading, endPoint: .bottomTrailing)
     case .slate:
@@ -104,7 +114,7 @@ enum BoardStyle: String, CaseIterable, Identifiable {
 
   var coordinateColor: Color {
     switch self {
-    case .walnut, .slate: Color.white.opacity(0.86)
+    case .tactileBlue, .walnut, .slate: Color.white.opacity(0.86)
     case .paper: Color.black.opacity(0.66)
     }
   }
@@ -123,6 +133,10 @@ enum AppPreferences {
   static let soundThemeKey = "soundTheme"
   static let soundEnabledKey = "soundEnabled"
   static let autoPromoteToQueenKey = "autoPromoteToQueen"
+
+  /// Used only while the player has not chosen a theme of their own.
+  static let defaultPieceTheme = PieceTheme.porcelain
+  static let defaultBoardStyle = BoardStyle.tactileBlue
 
   static var soundEnabled: Bool {
     let defaults = UserDefaults.standard

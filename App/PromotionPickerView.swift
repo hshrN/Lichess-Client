@@ -6,7 +6,7 @@ struct PromotionPickerView: View {
   var onSelect: (PromotionPieceOption) -> Void
   var onCancel: () -> Void
 
-  @AppStorage(AppPreferences.pieceThemeKey) private var pieceThemeRawValue = PieceTheme.rhosgfx.rawValue
+  @AppStorage(AppPreferences.pieceThemeKey) private var pieceThemeRawValue = AppPreferences.defaultPieceTheme.rawValue
 
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
@@ -54,7 +54,7 @@ struct PromotionPickerView: View {
   }
 
   private var pieceTheme: PieceTheme {
-    PieceTheme(rawValue: pieceThemeRawValue) ?? .rhosgfx
+    PieceTheme(rawValue: pieceThemeRawValue) ?? AppPreferences.defaultPieceTheme
   }
 
   private func symbol(for option: PromotionPieceOption) -> String {

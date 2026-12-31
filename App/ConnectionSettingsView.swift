@@ -2,8 +2,8 @@ import SwiftUI
 
 struct ConnectionSettingsView: View {
   @AppStorage("appearanceMode") private var appearanceModeRaw = AppearanceMode.system.rawValue
-  @AppStorage(AppPreferences.pieceThemeKey) private var pieceThemeRawValue = PieceTheme.rhosgfx.rawValue
-  @AppStorage(AppPreferences.boardStyleKey) private var boardStyleRawValue = BoardStyle.walnut.rawValue
+  @AppStorage(AppPreferences.pieceThemeKey) private var pieceThemeRawValue = AppPreferences.defaultPieceTheme.rawValue
+  @AppStorage(AppPreferences.boardStyleKey) private var boardStyleRawValue = AppPreferences.defaultBoardStyle.rawValue
   @AppStorage(AppPreferences.soundEnabledKey) private var soundEnabled = AppPreferences.soundEnabled
   @AppStorage(AppPreferences.autoPromoteToQueenKey) private var autoPromoteToQueen = AppPreferences.autoPromoteToQueen
   @AppStorage("devToolsEnabled") private var devToolsEnabled = false
@@ -134,7 +134,7 @@ struct ConnectionSettingsView: View {
           Text(theme.title).tag(theme.rawValue)
         }
       }
-      .pickerStyle(.segmented)
+      .pickerStyle(.menu)
 
       Toggle("Sounds", isOn: $soundEnabled)
       Toggle("Auto-promote to queen", isOn: $autoPromoteToQueen)

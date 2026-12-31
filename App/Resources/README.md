@@ -4,6 +4,7 @@ Add bundled chessboard resources here. Files under `App/` are included in the ap
 
 Expected piece image paths use this pattern for each theme:
 
+- `App/Resources/Pieces/Porcelain/porcelain_wK.png` (default)
 - `App/Resources/Pieces/Rhosgfx/rhosgfx_wK.png`
 - `App/Resources/Pieces/Staunton/staunton_wK.png`
 - `App/Resources/Pieces/Fantasy/fantasy_wK.png`

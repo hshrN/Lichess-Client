@@ -7,10 +7,77 @@ struct ChessBoardView: View {
   var syncingMessage: String?
   var onSelectSquare: (Square) -> Void
 
-  @AppStorage(AppPreferences.pieceThemeKey) private var pieceThemeRawValue = PieceTheme.rhosgfx.rawValue
-  @AppStorage(AppPreferences.boardStyleKey) private var boardStyleRawValue = BoardStyle.walnut.rawValue
+  @AppStorage(AppPreferences.pieceThemeKey) private var pieceThemeRawValue = AppPreferences.defaultPieceTheme.rawValue
+  @AppStorage(AppPreferences.boardStyleKey) private var boardStyleRawValue = AppPreferences.defaultBoardStyle.rawValue
+
+  @Environment(\.colorScheme) private var scheme
 
   var body: some View {
+    Group {
+      if boardStyle == .tactileBlue {
+        tactileBoard
+      } else {
+        framedBoard
+      }
+    }
+    .opacity(isInteractionEnabled ? 1 : 0.72)
+    .allowsHitTesting(isInteractionEnabled)
+    .overlay {
+      if let syncingMessage {
+        Text(syncingMessage)
+          .font(.headline)
+          .padding(.horizontal, 16)
+          .padding(.vertical, 10)
+          .background(Color(.systemBackground).opacity(0.92), in: .capsule)
+      }
+    }
+    .animation(.snappy(duration: 0.24), value: state.lastMove)
+    .animation(.smooth(duration: 0.18), value: state.selectedSquare)
+    .animation(.smooth(duration: 0.18), value: state.legalTargets)
+  }
+
+  /// The handoff board: a raised slab of enamel tiles set in grout.
+  private var tactileBoard: some View {
+    let radius = TactileTheme.Geometry.radius
+
+    return GeometryReader { proxy in
+      let length = min(proxy.size.width, proxy.size.height)
+
+      VStack(spacing: 0) {
+        ForEach(0..<8, id: \.self) { row in
+          HStack(spacing: 0) {
+            ForEach(0..<8, id: \.self) { column in
+              let square = state.orderedSquares[row * 8 + column]
+              squareView(square, length: length / 8, row: row, column: column)
+                .zIndex(state.selectedSquare == square ? 1 : 0)
+            }
+          }
+        }
+      }
+      .frame(width: length, height: length)
+      .background(TactileTheme.Board.grout(scheme))
+      .clipShape(.rect(cornerRadius: radius))
+      .overlay {
+        RoundedRectangle(cornerRadius: radius)
+          .strokeBorder(
+            LinearGradient(
+              colors: [.white.opacity(scheme == .dark ? 0.12 : 0.5), .clear, .black.opacity(0.18)],
+              startPoint: .top, endPoint: .bottom),
+            lineWidth: 1)
+          .allowsHitTesting(false)
+      }
+      .background {
+        RoundedRectangle(cornerRadius: radius)
+          .fill(TactileTheme.Colors.boardEdge(scheme))
+          .offset(y: TactileTheme.Geometry.slabDepth)
+          .shadow(color: TactileTheme.Colors.boardShadow(scheme), radius: 11.5, y: 9)
+      }
+    }
+    .aspectRatio(1, contentMode: .fit)
+    .padding(.bottom, TactileTheme.Geometry.slabDepth)
+  }
+
+  private var framedBoard: some View {
     GeometryReader { proxy in
       let boardLength = min(proxy.size.width, proxy.size.height)
       let gutterLength = max(14, boardLength * 0.052)
@@ -24,29 +91,15 @@ struct ChessBoardView: View {
     }
     .aspectRatio(1, contentMode: .fit)
     .clipShape(.rect(cornerRadius: 8))
-    .opacity(isInteractionEnabled ? 1 : 0.72)
-    .allowsHitTesting(isInteractionEnabled)
     .overlay {
-      ZStack {
-        RoundedRectangle(cornerRadius: 8)
-          .stroke(.black.opacity(0.14), lineWidth: 1)
-
-        if let syncingMessage {
-          Text(syncingMessage)
-            .font(.headline)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .background(Color(.systemBackground).opacity(0.92), in: .capsule)
-        }
-      }
+      RoundedRectangle(cornerRadius: 8)
+        .stroke(.black.opacity(0.14), lineWidth: 1)
+        .allowsHitTesting(false)
     }
     .shadow(color: .black.opacity(0.18), radius: 20, y: 8)
-    .animation(.snappy(duration: 0.24), value: state.lastMove)
-    .animation(.smooth(duration: 0.18), value: state.selectedSquare)
-    .animation(.smooth(duration: 0.18), value: state.legalTargets)
   }
 
-  private func squareView(_ square: Square, length: CGFloat) -> some View {
+  private func squareView(_ square: Square, length: CGFloat, row: Int = 0, column: Int = 0) -> some View {
     let piece = state.piece(at: square)
     let isSelected = state.selectedSquare == square
     let isTarget = state.legalTargets.contains(square)
@@ -56,6 +109,23 @@ struct ChessBoardView: View {
     return Button {
       onSelectSquare(square)
     } label: {
+      if boardStyle == .tactileBlue {
+        TactileSquare(
+          isLight: square.color == .light,
+          isSelected: isSelected,
+          isTarget: isTarget,
+          isLastMove: isLastMoveSquare,
+          isChecked: isCheckedKingSquare,
+          isOccupied: piece != nil,
+          rankLabel: column == 0 ? "\(displayRanks[row])" : nil,
+          fileLabel: row == 7 ? displayFiles[column].rawValue : nil,
+          image: piece.flatMap {
+            ChessAssetImage.uiImage(theme: pieceTheme, imageName: pieceTheme.imageName(for: $0))
+          },
+          fallback: piece.map(fallbackSymbol),
+          length: length
+        )
+      } else {
       ZStack {
         Rectangle()
           .fill(square.color == .light ? boardStyle.lightSquare : boardStyle.darkSquare)
@@ -91,6 +161,7 @@ struct ChessBoardView: View {
       }
       .frame(width: length, height: length)
       .contentShape(.rect)
+      }
     }
     .frame(width: length, height: length)
     .buttonStyle(.plain)
@@ -191,11 +262,11 @@ struct ChessBoardView: View {
   }
 
   private var pieceTheme: PieceTheme {
-    PieceTheme(rawValue: pieceThemeRawValue) ?? .rhosgfx
+    PieceTheme(rawValue: pieceThemeRawValue) ?? AppPreferences.defaultPieceTheme
   }
 
   private var boardStyle: BoardStyle {
-    BoardStyle(rawValue: boardStyleRawValue) ?? .walnut
+    BoardStyle(rawValue: boardStyleRawValue) ?? AppPreferences.defaultBoardStyle
   }
 
   private var displayFiles: [Square.File] {
@@ -231,6 +302,147 @@ struct ChessBoardView: View {
     case (.black, .bishop): "♝"
     case (.black, .knight): "♞"
     case (.black, .pawn): "♟"
+    }
+  }
+}
+
+/// One enamel tile with its marks, coordinates and piece.
+private struct TactileSquare: View {
+  var isLight: Bool
+  var isSelected: Bool
+  var isTarget: Bool
+  var isLastMove: Bool
+  var isChecked: Bool
+  var isOccupied: Bool
+  var rankLabel: String?
+  var fileLabel: String?
+  var image: UIImage?
+  var fallback: String?
+  var length: CGFloat
+
+  @Environment(\.colorScheme) private var scheme
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  private var shade: Color { Color(.sRGB, red: 10 / 255, green: 24 / 255, blue: 60 / 255) }
+
+  private var tileColor: Color {
+    let board = TactileTheme.Board.self
+    if isSelected { return (isLight ? board.selLight : board.selDark)(scheme) }
+    if isLastMove { return (isLight ? board.lastLight : board.lastDark)(scheme) }
+    return (isLight ? board.lightSq : board.darkSq)(scheme)
+  }
+
+  private var coordinateColor: Color {
+    if isSelected || isLastMove { return TactileSRGB(0x10265C, opacity: 0.55).color }
+    return (isLight ? TactileTheme.Board.coordOnLight : TactileTheme.Board.coordOnDark)(scheme)
+  }
+
+  var body: some View {
+    let tile = RoundedRectangle(cornerRadius: TactileTheme.Geometry.tileRadius)
+    let isLifted = isSelected && !reduceMotion
+
+    ZStack {
+      tile
+        .fill(
+          tileColor.shadow(
+            .inner(color: isSelected ? shade.opacity(0.32) : .clear, radius: 2, y: 2)))
+        .overlay {
+          tile.fill(
+            LinearGradient(
+              colors: [.white.opacity(0.10), .clear],
+              startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.4)))
+        }
+        .overlay {
+          tile.strokeBorder(
+            LinearGradient(
+              colors: [.white.opacity(scheme == .dark ? 0.2 : 0.7), .clear],
+              startPoint: .top, endPoint: .center),
+            lineWidth: 1)
+        }
+        .shadow(color: scheme == .dark ? .black.opacity(0.18) : shade.opacity(0.14), radius: 0.75, y: 1)
+        .padding(TactileTheme.Geometry.tileGap / 2)
+
+      if isChecked {
+        let glow = TactileTheme.Board.check(scheme)
+        Rectangle().fill(
+          RadialGradient(
+            stops: [
+              .init(color: glow, location: 0),
+              .init(color: glow.opacity(0.85), location: 0.32),
+              .init(color: .clear, location: 0.74),
+            ],
+            center: .center, startRadius: 0, endRadius: length * 0.707))
+      }
+
+      if isTarget && !isOccupied {
+        Circle()
+          .fill(TactileTheme.Board.moveDot(scheme))
+          .frame(
+            width: length * TactileTheme.Geometry.moveDotRatio,
+            height: length * TactileTheme.Geometry.moveDotRatio)
+      } else if isTarget {
+        Rectangle().fill(
+          RadialGradient(
+            stops: [
+              .init(color: .clear, location: 0.74),
+              .init(color: TactileTheme.Board.moveDot(scheme), location: 0.77),
+            ],
+            center: .center, startRadius: 0, endRadius: length * 0.707))
+      }
+
+      piece(isLifted: isLifted)
+    }
+    .frame(width: length, height: length)
+    .overlay(alignment: .topLeading) { coordinate(rankLabel).padding(.leading, 4).padding(.top, 3) }
+    .overlay(alignment: .bottomTrailing) { coordinate(fileLabel).padding(.trailing, 4).padding(.bottom, 3) }
+    .contentShape(.rect)
+    .animation(reduceMotion ? nil : TactileTheme.Motion.pieceLift.animation, value: isSelected)
+  }
+
+  @ViewBuilder
+  private func piece(isLifted: Bool) -> some View {
+    if image != nil || fallback != nil {
+      Ellipse()
+        .fill(
+          EllipticalGradient(
+            stops: [
+              .init(color: scheme == .dark ? .black.opacity(0.45) : shade.opacity(0.30), location: 0),
+              .init(color: .clear, location: 0.7),
+            ],
+            center: .center, startRadiusFraction: 0, endRadiusFraction: 0.707))
+        .frame(width: length * (isLifted ? 0.52 : 0.66), height: length * 0.16)
+        .offset(y: length * 0.37)
+        .opacity(isLifted ? 0.75 : 1)
+    }
+
+    Group {
+      if let image {
+        Image(uiImage: image.withRenderingMode(.alwaysOriginal))
+          .resizable()
+          .interpolation(.high)
+          .scaledToFit()
+      } else if let fallback {
+        Text(fallback)
+          .font(.system(size: length * 0.7, weight: .semibold))
+      }
+    }
+    .shadow(
+      color: isLifted ? shade.opacity(0.36) : (scheme == .dark ? .black.opacity(0.5) : shade.opacity(0.30)),
+      radius: isLifted ? 4.5 : 0.7,
+      y: isLifted ? 12 : 1.8)
+    .scaleEffect(isLifted ? TactileTheme.Geometry.LiftedPiece.scale : 1)
+    .offset(y: isLifted ? TactileTheme.Geometry.LiftedPiece.translateY : 0)
+  }
+
+  @ViewBuilder
+  private func coordinate(_ label: String?) -> some View {
+    if let label {
+      Text(label)
+        .font(TactileFonts.isAvailable
+          ? .custom(TactileTheme.TypeScale.postScriptName, fixedSize: TactileTheme.Geometry.coordSize).weight(.semibold)
+          : .system(size: TactileTheme.Geometry.coordSize, weight: .semibold))
+        .foregroundStyle(coordinateColor)
+        .accessibilityHidden(true)
     }
   }
 }

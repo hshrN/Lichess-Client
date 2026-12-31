@@ -51,6 +51,14 @@ The app now has a mixed state:
 
 Some flows are still incomplete, especially draw/takeback/claim actions, promotion choice UI, and stronger seek/challenge UX.
 
+## Tactile design: first slice
+
+The signed-out screen is now the Welcome screen from the design handoff (`design/handoff` at `81d89cc`, screen A1): a static preview board, sign-in and create-account keys, and a note that the password is only entered on lichess.org. The "…" button opens account and settings. While sign-in is in progress the primary key stays held with a spinner, and a failed sign-in shows a notice. "Create a free Lichess account" opens `https://lichess.org/signup` in the browser.
+
+New installs default to the blue tactile board with Porcelain pieces; saved board and piece choices are kept. Text on the new screen uses the bundled Geist font. Theme values live in `App/Theme` (see `docs/TactileTheme.md`), shared keys and wells in `App/Components`.
+
+Not yet redesigned: Home and seeking (W4), friends and invites (W5), the game screen (W6), Watch (W7) and settings (W8).
+
 ## Android (Skip)
 
 Android readiness is staged for a future Skip conversion: the platform-sensitive seams are guarded or documented while `App/` and the XcodeGen project remain the iOS source of truth; see the [Skip conversion runbook](SKIP.md) for the prepared scaffolding, dependency risks, and remaining macOS work.
