@@ -61,13 +61,21 @@ New installs default to the blue tactile board with Porcelain pieces; saved boar
 
 Signed in, the app opens the handoff's Rapid Home: account row, Friends strip, one slot card (incoming challenge, then your own pending challenge, then your last finished game), the 10+5, 15+10 and 25+10 keys, and Casual/Rated and colour controls that are passed to the seek. Seeking holds the chosen key down with elapsed time and Cancel. While the event stream is reconnecting, the keys are off. Home loads the follow list and the last game once each time it appears; it does not poll. A login token without `follow:read` shows the existing one-time lichess.org permission prompt at that point.
 
-"See all" opens a read-only friends list. Sending a challenge from it comes with W5.
+"See all" opens the friends list, and tapping a friend on Home opens challenge setup (see below).
 
 Not available yet, and therefore not shown: your own rating, friends' playing or last-seen status, rating change and time on the last game, rematch, Classical, Correspondence and Computer modes, and declining with a reason. Incoming challenges are labelled "New challenge" because the stored challenge holds the recipient's name, not the challenger's.
 
 `Tests/RapidHomeFixtureTests.swift` mounts the real `ContentView` with local sample data for screenshots; it never signs in or reaches the network.
 
-Not yet redesigned: friends and invites (W5), the game screen (W6), Watch (W7) and settings (W8).
+### Friends, challenges and invites (W5)
+
+The friends list filters your follow list (online first), with empty, loading, failed and permission states. A friend's page shows the head-to-head score, up to three finished games, a challenge key and "Remove friend" (confirmed first). Challenge setup picks the clock, Casual or Rated, and colour; nothing is sent until "Send challenge". While waiting it offers Cancel, and reports a declined or expired challenge from the model's own status. The invite screen keeps the existing open-challenge behaviour: QR code, copy, share, side links, 24-hour expiry and explicit cancel.
+
+Not available, and therefore not shown: finding players who aren't followed (no search request exists), playing or last-seen status, Watch, Classical ratings, game dates, the reason a challenge was declined, and a "your link was opened" banner (the game simply starts).
+
+**Known bug:** for incoming challenges the model stores the recipient's name as the opponent. `Tests/ChallengerNameRegressionTests.swift` reproduces it and is marked as an expected failure until the model is fixed.
+
+Not yet redesigned: the game screen (W6), Watch (W7) and settings (W8).
 
 ## Android (Skip)
 

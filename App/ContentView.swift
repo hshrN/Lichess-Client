@@ -7,6 +7,7 @@ struct ContentView: View {
   @State private var showingOpenInvite = false
   @State private var showingFriends = false
   @State private var inviteAfterFriends = false
+  @State private var challengedFriend: LichessFollowedPlayer?
 
   /// Tests pass a model holding local sample data; the app uses the default.
   init(model: LichessClientModel? = nil) {
@@ -29,6 +30,8 @@ struct ContentView: View {
             showingOpenInvite = true
           } showFriends: {
             showingFriends = true
+          } challengeFriend: {
+            challengedFriend = $0
           }
         }
       }
@@ -73,6 +76,9 @@ struct ContentView: View {
           showingFriends = false
         }
       }
+      .sheet(item: $challengedFriend) { player in
+        FriendChallengeSheet(model: model, player: player)
+      }
       .sheet(isPresented: $showingSettings) {
         NavigationStack {
           ScrollView {
@@ -96,6 +102,7 @@ struct ContentView: View {
           showingOpenInvite = false
           showingFriends = false
           inviteAfterFriends = false
+          challengedFriend = nil
         }
       }
       .preferredColorScheme(preferredColorScheme)

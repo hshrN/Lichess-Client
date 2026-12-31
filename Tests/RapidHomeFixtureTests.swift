@@ -81,12 +81,12 @@ final class RapidHomeFixtureTests: XCTestCase {
 
   // MARK: Fixture
 
-  private struct Fixture {
+  struct Fixture {
     let model: LichessClientModel
     let host: String
   }
 
-  private func makeFixture(friends: Bool = true, games: Bool = true) -> Fixture {
+  func makeFixture(friends: Bool = true, games: Bool = true) -> Fixture {
     let id = UUID().uuidString
     let names = ["mary", "zara", "danny_k", "theo", "priya"]
     let following = friends
@@ -134,7 +134,7 @@ final class RapidHomeFixtureTests: XCTestCase {
 
   // MARK: Rendering
 
-  private func render(
+  func render(
     _ model: LichessClientModel, name: String, schemes: [UIUserInterfaceStyle] = [.light, .dark],
     category: UIContentSizeCategory? = nil, wait: Double = 2
   ) async throws {
@@ -146,7 +146,7 @@ final class RapidHomeFixtureTests: XCTestCase {
     }
   }
 
-  private func mount(
+  func mount(
     _ view: some View, style: UIUserInterfaceStyle, category: UIContentSizeCategory? = nil
   ) throws -> UIWindow {
     let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
@@ -159,7 +159,7 @@ final class RapidHomeFixtureTests: XCTestCase {
     return window
   }
 
-  private func snapshot(_ window: UIWindow, name: String) throws {
+  func snapshot(_ window: UIWindow, name: String) throws {
     let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
       window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
     }
@@ -173,12 +173,12 @@ final class RapidHomeFixtureTests: XCTestCase {
   }
 }
 
-private extension UIUserInterfaceStyle {
+extension UIUserInterfaceStyle {
   var label: String { self == .dark ? "dark" : "light" }
 }
 
 /// Answers each fixture session from its own table and records what was asked.
-private final class HomeFixtureProtocol: URLProtocol, @unchecked Sendable {
+final class HomeFixtureProtocol: URLProtocol, @unchecked Sendable {
   nonisolated(unsafe) static var responses: [String: [String: String]] = [:]
   nonisolated(unsafe) static var requests: [String: [URLRequest]] = [:]
   private static let lock = NSLock()

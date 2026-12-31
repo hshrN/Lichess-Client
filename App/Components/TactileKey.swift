@@ -18,6 +18,8 @@ struct TactileKeyStyle: ButtonStyle {
     case small
     /// Circular friend key.
     case round
+    /// A 64 point selectable tile.
+    case tile
   }
 
   var variant = Variant.standard
@@ -49,6 +51,7 @@ private struct TactileKeyBody: View {
   private var shape: RoundedRectangle {
     switch style.size {
     case .large: RoundedRectangle(cornerRadius: TactileTheme.Size.KeyLarge.radius)
+    case .tile: RoundedRectangle(cornerRadius: TactileTheme.Size.KeyTile.radius)
     case .hero: RoundedRectangle(cornerRadius: TactileTheme.Size.KeyHero.radius)
     case .small: RoundedRectangle(cornerRadius: TactileTheme.Size.KeySmall.radius)
     case .round: RoundedRectangle(cornerRadius: TactileTheme.Size.KeyRound.large / 2, style: .circular)
@@ -78,6 +81,9 @@ private struct TactileKeyBody: View {
     case .round:
       configuration.label
         .frame(width: TactileTheme.Size.KeyRound.large, height: TactileTheme.Size.KeyRound.large)
+    case .tile:
+      configuration.label
+        .frame(maxWidth: .infinity, minHeight: TactileTheme.Size.KeyTile.height)
     }
   }
 

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The Home friends row. Tapping a friend opens the friends list; nothing is sent from here.
+/// The Home friends row. Tapping a friend opens the challenge setup; nothing is sent from here.
 struct HomeFriendsStrip: View {
   var friends: [LichessFollowedPlayer]
   var access: LichessClientModel.FollowingAccess
@@ -8,6 +8,7 @@ struct HomeFriendsStrip: View {
   var hasInvite: Bool
   var showInvite: () -> Void
   var showFriends: () -> Void
+  var challengeFriend: (LichessFollowedPlayer) -> Void
   var signInAgain: () -> Void
 
   @Environment(\.colorScheme) private var scheme
@@ -128,7 +129,7 @@ struct HomeFriendsStrip: View {
     let status = friend.online ? "Online" : "Offline"
 
     return VStack(spacing: 6) {
-      Button(action: showFriends) {
+      Button { challengeFriend(friend) } label: {
         Text(friend.username.prefix(1).uppercased())
           .font(TactileFonts.isAvailable
             ? .custom(TactileTheme.TypeScale.postScriptName, fixedSize: 24).weight(.semibold)
@@ -148,7 +149,7 @@ struct HomeFriendsStrip: View {
       }
       .opacity(friend.online ? 1 : 0.6)
       .accessibilityLabel("\(friend.username), \(status)")
-      .accessibilityHint("Opens your friends list")
+      .accessibilityHint("Sets up a challenge")
 
       VStack(spacing: 1) {
         Text(friend.username)
