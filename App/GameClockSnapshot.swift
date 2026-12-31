@@ -64,6 +64,13 @@ private extension Int {
   }
 }
 
+/// Waits between stream attempts. A 429 always waits the full minute Lichess asks for.
+enum StreamRetry {
+  static func delay(backoff: TimeInterval, statusCode: Int?) -> TimeInterval {
+    statusCode == 429 ? max(backoff, 60) : backoff
+  }
+}
+
 /// One side's clock as the screen should show it now.
 struct ClockReading: Equatable {
   /// `nil` when Lichess gave no usable time.

@@ -102,6 +102,13 @@ final class LichessClientModel {
   private var offers: Set<GameOffer> = []
   /// Changes on sign-out, so replies to earlier requests are dropped.
   private var signOutCount = 0
+  /// Changes whenever a board is entered or left, or its stream drops or restarts.
+  /// The same game ID reopened is a different generation.
+  private var gameGeneration = 0
+  /// Identifies the one move awaiting a reply; cleared when its game is left or replaced.
+  private var pendingMoveID: UUID?
+  /// Counts server positions, so a late reply can tell it has been overtaken.
+  private var serverRevision = 0
   private var pendingSubmittedMove: String?
   /// Display only; see `GameClockSnapshot`.
   private(set) var clockSnapshot: GameClockSnapshot?
@@ -252,7 +259,6 @@ final class LichessClientModel {
     board = Board()
     challenges = []
     draftMessage = ""
-    isSubmittingMove = false
     isSubmittingGameAction = false
     isSubmittingChallengeAction = false
     isSendingChat = false
@@ -261,6 +267,7 @@ final class LichessClientModel {
       LichessEvent(title: "Signed out", detail: "Lichess authorization removed.", systemImage: "person.crop.circle.badge.xmark")
     ]
 
+    await apiClient.cancelAll()
     guard !token.isEmpty else { return }
     do {
       try await LichessOAuth.revoke(token: token)
@@ -276,6 +283,10 @@ final class LichessClientModel {
     }
 
     startEventStreamIfNeeded(forceRestart: true)
+    // A replayed `gameStart` no longer restarts the board's own stream, so do it here.
+    if isInGame, activeGame.status == "started", gameStreamTask != nil {
+      startGameStream(gameID: activeGame.id)
+    }
     events.insert(
       LichessEvent(
         title: "Stream ready",
@@ -615,6 +626,8 @@ final class LichessClientModel {
     hasLoadedGameState = true
     activeGame.status = "started"
     isBoardFlipped = false
+    gameGeneration += 1
+    clearPendingMove()
     clearVerdict()
     clearClock()
   }
@@ -642,6 +655,8 @@ final class LichessClientModel {
     pendingSubmittedMove = nil
     isBoardFlipped = false
     pendingPromotion = nil
+    gameGeneration += 1
+    clearPendingMove()
     clearVerdict()
     clearClock()
   }
@@ -785,25 +800,52 @@ final class LichessClientModel {
       at: 0
     )
 
-    let session = signOutCount
+    let id = UUID()
+    pendingMoveID = id
+    let revision = serverRevision
     let request = api.moveRequest(gameId: activeGame.id, move: move)
-    let gameID = activeGame.id
+    let inPosition = stillInThisPosition()
     Task { [weak self] in
       guard let self else { return }
       do {
-        _ = try await self.apiClient.data(for: request)
-        guard session == self.signOutCount, gameID == self.activeGame.id else { return }
-        await MainActor.run {
-          self.applyConfirmedLocalMove(move)
-          self.isSubmittingMove = false
-        }
+        let stillPending: @MainActor () -> Bool = { [weak self] in self?.pendingMoveID == id && inPosition() }
+        _ = try await self.apiClient.data(for: request) { await MainActor.run { stillPending() } }
+        guard self.pendingMoveID == id else { return }
+        self.clearPendingMove()
+        // A newer server position already says what happened, including a takeback.
+        if revision == self.serverRevision { self.applyConfirmedLocalMove(move) }
       } catch {
-        guard session == self.signOutCount else { return }
-        await self.recordEvent(title: "Move failed", detail: error.localizedDescription, icon: "exclamationmark.triangle")
-        await MainActor.run {
-          self.isSubmittingMove = false
-        }
+        guard self.pendingMoveID == id else { return }
+        self.clearPendingMove()
+        self.recordEvent(title: "Move failed", detail: error.localizedDescription, icon: "exclamationmark.triangle")
       }
+    }
+  }
+
+  private func clearPendingMove() {
+    pendingMoveID = nil
+    isSubmittingMove = false
+  }
+
+  // MARK: Send gates
+
+  private func stillInThisGame() -> @MainActor () -> Bool {
+    let session = signOutCount
+    let generation = gameGeneration
+    let gameID = activeGame.id
+    return { [weak self] in
+      guard let self else { return false }
+      return self.signOutCount == session && self.gameGeneration == generation
+        && self.isInGame && self.activeGame.id == gameID
+    }
+  }
+
+  private func stillInThisPosition() -> @MainActor () -> Bool {
+    let game = stillInThisGame()
+    let moves = activeGame.moves
+    return { [weak self] in
+      guard let self else { return false }
+      return game() && self.activeGame.status == "started" && self.activeGame.moves == moves
     }
   }
 
@@ -855,10 +897,11 @@ final class LichessClientModel {
     draftMessage = ""
     let session = signOutCount
     let request = api.chatRequest(gameId: activeGame.id, room: room, text: text)
+    let inGame = stillInThisGame()
     Task { [weak self] in
       guard let self else { return }
       do {
-        _ = try await self.apiClient.data(for: request)
+        _ = try await self.apiClient.data(for: request) { await MainActor.run { inGame() } }
         guard session == self.signOutCount else { return }
         await self.recordEvent(title: "Chat sent", detail: text, icon: "paperplane")
         await MainActor.run {
@@ -876,31 +919,44 @@ final class LichessClientModel {
   }
 
   func resign() {
-    submitGameAction(title: "Resign", icon: "flag", request: api.resignRequest(gameId: activeGame.id))
+    let inGame = stillInThisGame()
+    submitGameAction(
+      title: "Resign", icon: "flag", request: api.resignRequest(gameId: activeGame.id),
+      stillWanted: { [weak self] in inGame() && self?.activeGame.status == "started" })
   }
 
   func abort() {
-    submitGameAction(title: "Abort", icon: "stop.circle", request: api.abortRequest(gameId: activeGame.id))
+    submitGameAction(
+      title: "Abort", icon: "stop.circle", request: api.abortRequest(gameId: activeGame.id), stillWanted: stillInThisPosition())
   }
 
   func offerDraw() {
-    submitGameAction(title: "Draw offer", icon: "equal.circle", request: api.drawRequest(gameId: activeGame.id, accept: true))
+    submitGameAction(
+      title: "Draw offer", icon: "equal.circle", request: api.drawRequest(gameId: activeGame.id, accept: true), stillWanted: stillInThisPosition())
   }
 
   func requestTakeback() {
-    submitGameAction(title: "Takeback", icon: "arrow.uturn.backward.circle", request: api.takebackRequest(gameId: activeGame.id, accept: true))
+    submitGameAction(
+      title: "Takeback", icon: "arrow.uturn.backward.circle", request: api.takebackRequest(gameId: activeGame.id, accept: true), stillWanted: stillInThisPosition())
   }
 
   func claimVictory() {
-    submitGameAction(title: "Claim victory", icon: "crown", request: api.claimVictoryRequest(gameId: activeGame.id))
+    let inPosition = stillInThisPosition()
+    submitGameAction(
+      title: "Claim victory", icon: "crown", request: api.claimVictoryRequest(gameId: activeGame.id),
+      stillWanted: { [weak self] in inPosition() && self?.canClaimVictory == true })
   }
 
   func claimDraw() {
-    submitGameAction(title: "Claim draw", icon: "equal.square", request: api.claimDrawRequest(gameId: activeGame.id))
+    let inPosition = stillInThisPosition()
+    submitGameAction(
+      title: "Claim draw", icon: "equal.square", request: api.claimDrawRequest(gameId: activeGame.id),
+      stillWanted: { [weak self] in inPosition() && self?.canClaimDraw == true })
   }
 
   func berserk() {
-    submitGameAction(title: "Berserk", icon: "bolt", request: api.berserkRequest(gameId: activeGame.id))
+    submitGameAction(
+      title: "Berserk", icon: "bolt", request: api.berserkRequest(gameId: activeGame.id), stillWanted: stillInThisPosition())
   }
 
   // MARK: Offers
@@ -925,8 +981,11 @@ final class LichessClientModel {
     }
     let name = kind == .draw ? "draw" : "takeback"
     let color: Piece.Color = activeGame.myColor.lowercased() == "white" ? .black : .white
+    let inPosition = stillInThisPosition()
     submitGameAction(
-      title: "\(accept ? "Accept" : "Decline") \(name)", icon: accept ? "checkmark" : "xmark", request: request
+      title: "\(accept ? "Accept" : "Decline") \(name)", icon: accept ? "checkmark" : "xmark", request: request,
+      // With the offer gone, `yes` would make a new one.
+      stillWanted: { [weak self] in inPosition() && self?.incomingOffers.contains(kind) == true }
     ) { [weak self] in
       // A decline may not be followed by a new state, so the accepted reply clears it.
       self?.offers.remove(GameOffer(kind: kind, color: color))
@@ -996,6 +1055,7 @@ final class LichessClientModel {
 
     while eventStreamRunID == runID, isConfigured, !Task.isCancelled {
       var disconnectDetail = "The event stream ended."
+      var statusCode: Int?
 
       do {
         let (bytes, response) = try await URLSession.shared.bytes(for: api.eventStreamRequest())
@@ -1003,6 +1063,7 @@ final class LichessClientModel {
         guard let http = response as? HTTPURLResponse else {
           throw LichessAPIError.invalidResponse
         }
+        statusCode = http.statusCode
         guard (200..<300).contains(http.statusCode) else {
           throw LichessAPIError.http(statusCode: http.statusCode, body: nil)
         }
@@ -1031,8 +1092,9 @@ final class LichessClientModel {
         reconnectEventRecorded = true
       }
 
+      if statusCode == 429 { await apiClient.noteRateLimited() }
       do {
-        try await Task.sleep(for: .seconds(backoff.nextDelay()))
+        try await Task.sleep(for: .seconds(StreamRetry.delay(backoff: backoff.nextDelay(), statusCode: statusCode)))
       } catch is CancellationError {
         return
       } catch {
@@ -1046,6 +1108,13 @@ final class LichessClientModel {
     switch envelope.type {
     case "gameStart":
       guard let event = try? JSONDecoder().decode(GameStartEvent.self, from: data) else { return }
+      // Lichess sends every ongoing game again each time the event stream opens.
+      if isInGame, activeGame.status == "started" {
+        if event.game.gameId == activeGame.id, gameStreamTask != nil { return }
+        if event.game.speed == "correspondence", activeGame.speed.lowercased().hasPrefix("correspondence") == false {
+          return
+        }
+      }
       finishOpenInviteIfMatching(gameID: event.game.gameId)
       isSearching = false
       if let pendingDirectChallengeID {
@@ -1079,6 +1148,7 @@ final class LichessClientModel {
       canClaimVictory = false
       canClaimDraw = false
       pendingPromotion = nil
+      clearPendingMove()
       clearVerdict()
       clearClock()
       startGameStream(gameID: event.game.gameId)
@@ -1323,6 +1393,7 @@ final class LichessClientModel {
 
   private func startGameStream(gameID: String) {
     gameStreamTask?.cancel()
+    gameGeneration += 1
     offers = []
     holdClock()
     gameStreamRunID = UUID()
@@ -1351,6 +1422,7 @@ final class LichessClientModel {
           activeGame.status == "started",
           !Task.isCancelled {
       var disconnectDetail = "The game stream ended."
+      var statusCode: Int?
 
       do {
         let (bytes, response) = try await URLSession.shared.bytes(for: api.gameStreamRequest(gameId: gameID))
@@ -1358,6 +1430,7 @@ final class LichessClientModel {
         guard let http = response as? HTTPURLResponse else {
           throw LichessAPIError.invalidResponse
         }
+        statusCode = http.statusCode
         guard (200..<300).contains(http.statusCode) else {
           throw LichessAPIError.http(statusCode: http.statusCode, body: nil)
         }
@@ -1387,14 +1460,16 @@ final class LichessClientModel {
       // No time passes on screen until a fresh `gameFull` says where the clocks stand.
       holdClock()
       offers = []
+      gameGeneration += 1
 
       if !reconnectEventRecorded {
         recordEvent(title: "Game stream reconnecting", detail: disconnectDetail, icon: "arrow.triangle.2.circlepath")
         reconnectEventRecorded = true
       }
 
+      if statusCode == 429 { await apiClient.noteRateLimited() }
       do {
-        try await Task.sleep(for: .seconds(backoff.nextDelay()))
+        try await Task.sleep(for: .seconds(StreamRetry.delay(backoff: backoff.nextDelay(), statusCode: statusCode)))
       } catch is CancellationError {
         return
       } catch {
@@ -1434,6 +1509,8 @@ final class LichessClientModel {
       )
     case "gameState":
       guard let event = try? JSONDecoder().decode(GameStateEvent.self, from: data) else { return }
+      // The two streams aren't ordered: `gameFinish` can overtake an earlier state.
+      if GameState.isOver(activeGame.status), !GameState.isOver(event.status) { return }
       let meIsWhite = activeGame.myColor.lowercased() == "white"
       let previousStatus = activeGame.status
       activeGame.status = event.status
@@ -1483,6 +1560,7 @@ final class LichessClientModel {
     let result = LichessBoardPositionBuilder.build(initialFEN: initialFEN, movesString: movesString)
     let previousMoveCount = activeGame.moves.count
 
+    if result.moves != activeGame.moves { serverRevision += 1 }
     board = result.board
     isBoardComplete = result.isComplete
     activeGame.moves = result.moves
@@ -1588,7 +1666,8 @@ final class LichessClientModel {
   }
 
   private func submitGameAction(
-    title: String, icon: String, request: URLRequest, onSuccess: @escaping @MainActor () -> Void = {}
+    title: String, icon: String, request: URLRequest, stillWanted: @escaping @MainActor () -> Bool,
+    onSuccess: @escaping @MainActor () -> Void = {}
   ) {
     guard !activeGame.id.isEmpty, !isSubmittingGameAction else {
       return
@@ -1611,7 +1690,7 @@ final class LichessClientModel {
       }
 
       do {
-        _ = try await self.apiClient.data(for: request)
+        _ = try await self.apiClient.data(for: request) { await MainActor.run { stillWanted() } }
         guard session == self.signOutCount else { return }
         if gameID == self.activeGame.id { onSuccess() }
         await self.recordEvent(title: "\(title) sent", detail: activeGame.id, icon: icon)

@@ -4,6 +4,8 @@ enum LichessAPIError: Error {
   case http(statusCode: Int, body: String?)
   case rateLimited
   case invalidResponse
+  /// The command no longer matched what the player meant, so it was never sent.
+  case superseded
 }
 
 extension LichessAPIError: LocalizedError {
@@ -18,6 +20,8 @@ extension LichessAPIError: LocalizedError {
       return "Lichess rate limited the request twice. Please try again later."
     case .invalidResponse:
       return "Lichess returned an invalid response."
+    case .superseded:
+      return "Not sent because the game or account changed first."
     }
   }
 }
@@ -42,6 +46,7 @@ actor LichessAPIClient {
   private struct QueuedRequest {
     let id: UUID
     let request: URLRequest
+    let stillWanted: (@Sendable () async -> Bool)?
     let continuation: CheckedContinuation<Data, Error>
   }
 
@@ -56,6 +61,8 @@ actor LichessAPIClient {
   private let sleeper: (TimeInterval) async -> Void
   private var queue: [QueuedRequest] = []
   private var activeRequest: ActiveRequest?
+  /// Set after a 429 that has not yet been followed by its full wait.
+  private var owesCooldown = false
 
   init(
     session: URLSession = .shared,
@@ -67,12 +74,14 @@ actor LichessAPIClient {
     self.sleeper = sleeper
   }
 
-  func data(for request: URLRequest) async throws -> Data {
+  /// `stillWanted` is asked just before every transmission, including the retry after a 429.
+  /// It cannot recall a request once it has been handed to the network.
+  func data(for request: URLRequest, stillWanted: (@Sendable () async -> Bool)? = nil) async throws -> Data {
     let id = UUID()
 
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in
-        enqueue(QueuedRequest(id: id, request: request, continuation: continuation))
+        enqueue(QueuedRequest(id: id, request: request, stillWanted: stillWanted, continuation: continuation))
       }
     } onCancel: {
       Task {
@@ -91,6 +100,19 @@ actor LichessAPIClient {
     let body = try await data(for: request)
     let decoder = JSONDecoder()
     return try body.split(separator: UInt8(0x0A)).map { try decoder.decode(type, from: Data($0)) }
+  }
+
+  /// A long-lived stream was rate limited; finite requests wait too.
+  func noteRateLimited() {
+    owesCooldown = true
+  }
+
+  /// Fails everything queued and cancels the request in progress.
+  func cancelAll() {
+    let waiting = queue
+    queue = []
+    for request in waiting { request.continuation.resume(throwing: CancellationError()) }
+    activeRequest?.task.cancel()
   }
 
   private func enqueue(_ request: QueuedRequest) {
@@ -118,8 +140,13 @@ actor LichessAPIClient {
     guard activeRequest == nil, !queue.isEmpty else { return }
 
     let request = queue.removeFirst()
+    let waitFirst = owesCooldown
+    owesCooldown = false
     let task = Task { [session, cooldown, sleeper] in
-      try await Self.perform(request: request.request, session: session, cooldown: cooldown, sleeper: sleeper)
+      if waitFirst { await Self.wait(cooldown, sleeper: sleeper) }
+      return try await Self.perform(
+        request: request.request, stillWanted: request.stillWanted, session: session, cooldown: cooldown,
+        sleeper: sleeper)
     }
     activeRequest = ActiveRequest(id: request.id, continuation: request.continuation, task: task)
 
@@ -137,17 +164,28 @@ actor LichessAPIClient {
     guard let activeRequest, activeRequest.id == id else { return }
 
     self.activeRequest = nil
+    // The retry was limited as well: wait again before anything else goes out.
+    if case .failure(let error) = result, case LichessAPIError.rateLimited = error { owesCooldown = true }
     activeRequest.continuation.resume(with: result)
     startNextIfNeeded()
   }
 
+  /// Cancelling the request must not shorten the wait Lichess asked for.
+  private nonisolated static func wait(
+    _ seconds: TimeInterval, sleeper: @escaping (TimeInterval) async -> Void
+  ) async {
+    await Task.detached { await sleeper(seconds) }.value
+  }
+
   private nonisolated static func perform(
     request: URLRequest,
+    stillWanted: (@Sendable () async -> Bool)?,
     session: URLSession,
     cooldown: TimeInterval,
     sleeper: @escaping (TimeInterval) async -> Void
   ) async throws -> Data {
     for attempt in 0...1 {
+      if let stillWanted, await !stillWanted() { throw LichessAPIError.superseded }
       try Task.checkCancellation()
       let data: Data
       let response: URLResponse
@@ -170,7 +208,7 @@ actor LichessAPIClient {
           throw LichessAPIError.rateLimited
         }
 
-        await sleeper(cooldown)
+        await wait(cooldown, sleeper: sleeper)
         try Task.checkCancellation()
         continue
       }
