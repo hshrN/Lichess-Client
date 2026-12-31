@@ -39,7 +39,7 @@ enum ChessAssetImage {
     return nil
   }
 
-  private static func processedImage(from image: UIImage) -> UIImage {
+  static func processedImage(from image: UIImage) -> UIImage {
     guard let cgImage = image.cgImage else {
       return image
     }
@@ -49,19 +49,20 @@ enum ChessAssetImage {
     let bytesPerPixel = 4
     let bytesPerRow = width * bytesPerPixel
     let colorSpace = CGColorSpaceCreateDeviceRGB()
-    var pixels = [UInt8](repeating: 0, count: bytesPerRow * height)
 
+    // Passing nil lets the context own its pixel storage for as long as it lives.
     guard let context = CGContext(
-      data: &pixels,
+      data: nil,
       width: width,
       height: height,
       bitsPerComponent: 8,
       bytesPerRow: bytesPerRow,
       space: colorSpace,
       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-    ) else {
+    ), let data = context.data else {
       return image
     }
+    let pixels = data.bindMemory(to: UInt8.self, capacity: bytesPerRow * height)
 
     context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
 
@@ -98,6 +99,11 @@ enum ChessAssetImage {
       cursor += 1
 
       let pixelIndex = index * bytesPerPixel
+      // Premultiplied alpha requires color <= alpha. Leaving white RGB behind a zero
+      // alpha is composited on screen as added white, so clear all four channels.
+      pixels[pixelIndex] = 0
+      pixels[pixelIndex + 1] = 0
+      pixels[pixelIndex + 2] = 0
       pixels[pixelIndex + 3] = 0
       didChange = true
 
